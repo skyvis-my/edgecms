@@ -4,6 +4,14 @@ import { relations } from '@/database/schema/relations.schema'
 
 export type RelationRow = typeof relations.$inferSelect
 
+const populateColumns = {
+  sourceEntryId: relations.sourceEntryId,
+  targetEntryId: relations.targetEntryId,
+  fieldName: relations.fieldName,
+  relationType: relations.relationType,
+}
+export type PopulateRelation = Pick<RelationRow, keyof typeof populateColumns>
+
 type RelationInsert = typeof relations.$inferInsert
 
 /** Source ids per findBySourceEntries query chunk. */
@@ -81,7 +89,7 @@ export const relationsRepository = {
     sourceEntryIds: string[],
     fieldNames?: string[],
     tenantId?: string
-  ): Promise<RelationRow[]> {
+  ): Promise<PopulateRelation[]> {
     if (sourceEntryIds.length === 0) return []
     const uniqueIds = [...new Set(sourceEntryIds)]
     if (uniqueIds.length === 0) return []
@@ -89,7 +97,7 @@ export const relationsRepository = {
     // the TOTAL across sources: 100 sources x 5 relations returned only the
     // first 100 rows overall). Each chunk is bounded at
     // RELATION_ROWS_MAX_PER_SOURCE rows per source, enforced in JS below.
-    const results: RelationRow[] = []
+    const results: PopulateRelation[] = []
     const perSourceCounts = new Map<string, number>()
     for (let i = 0; i < uniqueIds.length; i += RELATION_SOURCE_CHUNK) {
       const chunkIds = uniqueIds.slice(i, i + RELATION_SOURCE_CHUNK)
@@ -101,7 +109,7 @@ export const relationsRepository = {
         conditions.push(eq(relations.tenantId, tenantId))
       }
       const rows = await db
-        .select()
+        .select(populateColumns)
         .from(relations)
         .where(and(...conditions))
         .orderBy(relations.sortOrder)

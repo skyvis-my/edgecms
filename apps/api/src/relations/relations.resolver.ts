@@ -1,6 +1,6 @@
 import type { Database } from '@/database/db'
 import { type EntryRow, entriesRepository } from '@/entries/entries.repository'
-import { type RelationRow, relationsRepository } from './relations.repository'
+import { type PopulateRelation, relationsRepository } from './relations.repository'
 
 export type PopulatedEntry = EntryRow & {
   data: Record<string, unknown>
@@ -95,7 +95,7 @@ export const relationsResolver = {
       return entriesList as PopulatedEntry[]
     }
 
-    const relationsBySource = new Map<string, RelationRow[]>()
+    const relationsBySource = new Map<string, PopulateRelation[]>()
     const targetEntryIdSet = new Set<string>()
 
     for (const rel of allRelations) {

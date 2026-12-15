@@ -77,36 +77,39 @@ const tenantNavGroups: SidebarData['navGroups'] = [
   },
 ]
 
-const globalNavGroups: SidebarData['navGroups'] = [
-  {
-    title: 'Global',
-    items: [
-      {
-        title: 'Dashboard',
-        url: '/',
-        icon: LayoutDashboard,
-      },
-    ],
-  },
-  {
-    title: 'Administration',
-    items: [
-      {
-        title: 'Users',
-        url: '/admin/users',
-        icon: Users,
-      },
-      {
-        title: 'Tenants',
-        url: '/admin/tenants',
-        icon: Building2,
-      },
-    ],
-  },
-]
+const globalDashboardGroup: SidebarData['navGroups'][number] = {
+  title: 'Global',
+  items: [
+    {
+      title: 'Dashboard',
+      url: '/',
+      icon: LayoutDashboard,
+    },
+  ],
+}
 
-export function getSidebarNavGroups(activeTenantSlug: string | null): SidebarData['navGroups'] {
-  return activeTenantSlug ? tenantNavGroups : globalNavGroups
+const administrationGroup: SidebarData['navGroups'][number] = {
+  title: 'Administration',
+  items: [
+    {
+      title: 'Users',
+      url: '/admin/users',
+      icon: Users,
+    },
+    {
+      title: 'Tenants',
+      url: '/admin/tenants',
+      icon: Building2,
+    },
+  ],
+}
+
+export function getSidebarNavGroups(
+  activeTenantSlug: string | null,
+  canManageGlobal = false
+): SidebarData['navGroups'] {
+  if (activeTenantSlug) return tenantNavGroups
+  return canManageGlobal ? [globalDashboardGroup, administrationGroup] : [globalDashboardGroup]
 }
 
 export const sidebarData: SidebarData = {

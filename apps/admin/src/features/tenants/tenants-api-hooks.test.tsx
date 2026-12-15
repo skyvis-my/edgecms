@@ -222,5 +222,32 @@ describe('tenants api hooks', () => {
 
     restoreOnline()
   })
+
+  it('does not poll tenants by default', async () => {
+    const { useTenants } = await import('./api')
+    edenGet.mockResolvedValue([{ id: 't1', slug: 'acme' }])
+
+    const { wrapper } = createQueryWrapper()
+    const list = renderHook(() => useTenants(), { wrapper })
+    await waitFor(() => expect(list.result.current.isSuccess).toBe(true))
+
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    expect(edenGet).toHaveBeenCalledTimes(1)
+    list.unmount()
+  })
+
+  it('polls tenants at the caller interval and recovers after a failed fetch', async () => {
+    const { useTenants } = await import('./api')
+    edenGet
+      .mockRejectedValueOnce(new Error('tenants down'))
+      .mockResolvedValue([{ id: 't1', slug: 'acme' }])
+
+    const { wrapper } = createQueryWrapper()
+    const list = renderHook(() => useTenants(true, { refetchInterval: 200 }), { wrapper })
+
+    await waitFor(() => expect(list.result.current.isSuccess).toBe(true))
+    expect(edenGet.mock.calls.length).toBeGreaterThanOrEqual(2)
+    list.unmount()
+  })
 })
 

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import * as React from 'react'
 
 let mockPathname = '/tenants/tenant-1'
+let mockRole: unknown = 'editor'
 let mockCollectionsData: Array<{
   id: string
   name: string
@@ -21,6 +22,7 @@ vi.mock('@tanstack/react-router', () => ({
     return select ? select(loc) : loc
   },
   useNavigate: () => () => {},
+  useRouteContext: () => ({ user: { role: mockRole } }),
 }))
 
 vi.mock('@/context/layout-provider', () => ({
@@ -58,6 +60,7 @@ describe('AppSidebar Component', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockPathname = '/tenants/tenant-1'
+    mockRole = 'editor'
     mockIsLoadingCollections = false
     mockCollectionsData = [
       { id: 'c1', name: 'Blog Posts', slug: 'posts', singleton: false },
@@ -98,6 +101,7 @@ describe('AppSidebar Component', () => {
     )
 
     const searchInput = screen.getByLabelText('Filter collections')
+    expect(searchInput.getAttribute('placeholder')).toBe('Filter collections...')
     fireEvent.change(searchInput, { target: { value: 'Blog' } })
 
     await waitFor(() => {
@@ -122,6 +126,38 @@ describe('AppSidebar Component', () => {
     expect(screen.queryByText('Content')).not.toBeInTheDocument()
   })
 
+  it('shows global Tenants and Users only for global admin roles', () => {
+    mockPathname = '/'
+    for (const role of ['admin', 'superadmin']) {
+      mockRole = role
+      const { unmount } = render(
+        <SidebarProvider defaultOpen={true}>
+          <AppSidebar />
+        </SidebarProvider>
+      )
+      expect(screen.getByText('Tenants')).toBeInTheDocument()
+      expect(screen.getByText('Users')).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('hides global Tenants and Users from non-admin roles but keeps Dashboard', () => {
+    mockPathname = '/'
+    for (const role of ['editor', 'viewer', undefined]) {
+      mockRole = role
+      const { unmount } = render(
+        <SidebarProvider defaultOpen={true}>
+          <AppSidebar />
+        </SidebarProvider>
+      )
+      expect(screen.getByText('Dashboard')).toBeInTheDocument()
+      expect(screen.queryByText('Tenants')).not.toBeInTheDocument()
+      expect(screen.queryByText('Users')).not.toBeInTheDocument()
+      expect(screen.queryByText('Administration')).not.toBeInTheDocument()
+      unmount()
+    }
+  })
+
   it('only fetches collections when a tenant is active in pathname', () => {
     mockPathname = '/'
     const { unmount } = render(
@@ -129,7 +165,7 @@ describe('AppSidebar Component', () => {
         <AppSidebar />
       </SidebarProvider>
     )
-    expect(mockUseCollections).toHaveBeenLastCalledWith({ enabled: false })
+    expect(mockUseCollections).toHaveBeenLastCalledWith({ enabled: false, tenantSlug: null })
     unmount()
 
     mockPathname = '/tenants/tenant-1'
@@ -138,6 +174,6 @@ describe('AppSidebar Component', () => {
         <AppSidebar />
       </SidebarProvider>
     )
-    expect(mockUseCollections).toHaveBeenLastCalledWith({ enabled: true })
+    expect(mockUseCollections).toHaveBeenLastCalledWith({ enabled: true, tenantSlug: 'tenant-1' })
   })
 })

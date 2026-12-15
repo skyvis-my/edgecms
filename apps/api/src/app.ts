@@ -48,12 +48,11 @@ import { logger } from '@/observability/logger'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import {
   createLoadedPluginRoutesController,
+  defaultPluginRuntime,
   getPluginRuntimeForRegistry,
   type PluginRuntime,
-  reloadConfiguredPlugins,
 } from '@/plugins/plugin-loader'
-import { type PluginRegistry, pluginRegistry } from '@/plugins/plugin-registry'
-import { parsePluginHookTimeoutMs } from '@/runtime/bootstrap'
+import type { PluginRegistry } from '@/plugins/plugin-registry'
 import { createPluginsController, pluginsController } from '@/plugins/plugins.controller'
 import { publicService } from '@/public/public.service'
 import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
@@ -147,6 +146,7 @@ export function mapStatusToErrorCode(status: number): string {
 }
 
 export type CreateAppOptions = {
+  workerPluginRoutes?: boolean
   pluginRegistry?: PluginRegistry
   pluginRuntime?: PluginRuntime
   metricSink?: MetricSink
@@ -162,9 +162,9 @@ export const createApp = (options: CreateAppOptions = {}) => {
     options.pluginRuntime ??
     (options.pluginRegistry ? getPluginRuntimeForRegistry(options.pluginRegistry) : undefined)
   const scopedPluginsController = pluginRt ? createPluginsController(pluginRt) : pluginsController
-  const scopedPluginRoutesController = pluginRt
-    ? pluginRt.createLoadedPluginRoutesController()
-    : createLoadedPluginRoutesController()
+  const scopedPluginRoutesController = options.workerPluginRoutes
+    ? (pluginRt ?? defaultPluginRuntime).createWorkerPluginRoutesController()
+    : createLoadedPluginRoutesController(pluginRt)
 
   const host = resolveHostPolicies(options.host)
   if (options.host?.auth) configureAuthPolicies(options.host.auth)
@@ -353,7 +353,7 @@ export const createApp = (options: CreateAppOptions = {}) => {
         .get('/api', async () => buildHealthStatus())
         .get('/api/health', async () => buildHealthStatus())
         .get('/api/health/live', () => ({ status: 'ok' as const }))
-        .get('/api/bootstrap/status', async () => {
+        .get('/api/bootstrap/status', async ({ set }: { set: { status?: number | string } }) => {
           const typedEnv = env as Env
           try {
             const db = createDb(typedEnv.DB)
@@ -363,11 +363,18 @@ export const createApp = (options: CreateAppOptions = {}) => {
               needsOnboarding: userCount === 0,
               userCount,
             }
-          } catch {
-            return {
-              needsOnboarding: true,
-              userCount: 0,
-            }
+          } catch (err) {
+            // A failed probe is NOT evidence of an empty instance. This used to
+            // return 200 {needsOnboarding:true}, which made a D1 outage
+            // indistinguishable from a fresh install: every visitor was routed
+            // to onboarding, and no client could tell "confirmed empty" from
+            // "could not look". Report unavailability instead of guessing.
+            logger.error('bootstrap_status_probe_failed', {
+              error: err instanceof Error ? err.message : String(err),
+              note: 'onboarding state unknown; no needsOnboarding claim is made',
+            })
+            set.status = 503
+            return { error: 'bootstrap_status_unavailable' }
           }
         })
         .post('/api/bootstrap/provision-tenant', { auth: true }, async ({ user, set }) => {
@@ -446,17 +453,6 @@ export const createApp = (options: CreateAppOptions = {}) => {
         })
     )
   )
-}
-
-const startupEnv = (env ?? {}) as Partial<Env>
-const configuredPluginHookTimeoutMs = parsePluginHookTimeoutMs(startupEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS)
-if (configuredPluginHookTimeoutMs !== undefined) {
-  pluginRegistry.setHookTimeoutMs(configuredPluginHookTimeoutMs)
-}
-if (startupEnv.EDGE_PLUGINS_JSON) {
-  await reloadConfiguredPlugins(startupEnv.EDGE_PLUGINS_JSON, pluginRegistry, {
-    kv: startupEnv.CACHE,
-  })
 }
 
 let hasWarmedCache = false

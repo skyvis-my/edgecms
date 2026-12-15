@@ -136,6 +136,9 @@ describe('initWebhookProducer', () => {
     await emitEvent('entry.created', scopedEvent('global'))
 
     expect(mockOrm.select).toHaveBeenCalledTimes(1)
+    expect(Object.keys(mockOrm.select.mock.calls[0]?.[0] ?? {}).sort()).toEqual([
+      'events', 'id', 'retryMaxRetries', 'retryTimeout', 'tenantId', 'url',
+    ])
   })
 
   it('queries for enabled webhooks matching the event type', async () => {

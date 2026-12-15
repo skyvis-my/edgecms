@@ -518,7 +518,7 @@ export interface CacheTagSweepResult {
  * set, and the whole run stops once `maxDeletions` rows have gone. Remaining
  * backlog is picked up by the next cron tick (`truncated: true` reports it).
  * The aged DELETE and the scan ORDER BY both ride the
- * `cache_tags_created_at_idx` / primary-key indexes added in 0035.
+ * `cache_tags_created_at_idx` / primary-key indexes respectively.
  *
  * @param db - Database instance
  * @returns Deleted counts plus truncation state (counts are best-effort when

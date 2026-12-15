@@ -1,3 +1,4 @@
+import { bindQueryActor } from '@/lib/query-client'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { lazy, Suspense } from 'react'
 import { getSessionIfNeeded } from '@/lib/auth-client'
@@ -38,8 +39,13 @@ export const Route = createFileRoute('/_authenticated')({
       })
     }
 
+    bindQueryActor(session.user.id, session.user.role)
     try {
-      await ensureAccessToken(getCurrentTenantSlug())
+      // Render Home from cache while the optional bearer token warms.
+      const home = location.pathname === '/'
+      const prefetch = ensureAccessToken(home ? null : getCurrentTenantSlug())
+      if (home) void prefetch.catch(() => {})
+      else await prefetch
     } catch {
     }
 

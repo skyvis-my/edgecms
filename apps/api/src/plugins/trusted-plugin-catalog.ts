@@ -240,3 +240,7 @@ const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
 export function getTrustedPluginDefinition(name: string): TrustedPluginDefinition | undefined {
   return trustedPluginCatalog[name]
 }
+
+export function trustedPluginEntries() {
+  return Object.entries(trustedPluginCatalog)
+}

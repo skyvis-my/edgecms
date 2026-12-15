@@ -221,7 +221,12 @@ describe('relationsRepository', () => {
     )
 
     expect(mockDb.whereArgs).toHaveLength(2)
-    expect(result.map((r: { id: string }) => r.id)).toEqual(['ra', 'rb'])
+    expect(result.map((r: { sourceEntryId: string }) => r.sourceEntryId)).toEqual(['e0', 'e149'])
+    for (const [columns] of mockDb.select.mock.calls) {
+      expect(Object.keys(columns ?? {}).sort()).toEqual([
+        'fieldName', 'relationType', 'sourceEntryId', 'targetEntryId',
+      ])
+    }
   })
 
   it('caps relations per source at RELATION_ROWS_MAX_PER_SOURCE', async () => {

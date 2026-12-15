@@ -7,6 +7,7 @@ vi.mock('../../assets/assets.repository', () => ({
     createVariants: vi.fn(),
     findAll: vi.fn(),
     findById: vi.fn(),
+    findCurrentById: vi.fn(),
     findVariant: vi.fn(),
     updateFilename: vi.fn(),
     findByIds: vi.fn(),
@@ -33,6 +34,7 @@ const mockRepo = assetsRepository as unknown as {
   createVariants: ReturnType<typeof vi.fn>
   findAll: ReturnType<typeof vi.fn>
   findById: ReturnType<typeof vi.fn>
+  findCurrentById: ReturnType<typeof vi.fn>
   findVariant: ReturnType<typeof vi.fn>
   updateFilename: ReturnType<typeof vi.fn>
   findByIds: ReturnType<typeof vi.fn>
@@ -56,7 +58,7 @@ describe('assetsService', () => {
 
   it('upload stores metadata and variants', async () => {
     mockRepo.createAsset.mockResolvedValue({ id: 'a1' })
-    mockRepo.findById.mockResolvedValue({ id: 'a1', variants: [{ id: 'v1' }] })
+    mockRepo.findCurrentById.mockResolvedValue({ id: 'a1', filename: 'photo.jpg' })
 
     const base64 = VALID_JPEG_BASE64
     const result = await assetsService.upload(db, r2, {
@@ -88,11 +90,67 @@ describe('assetsService', () => {
     expect(mockRepo.createAsset).toHaveBeenCalled()
     expect(mockRepo.createVariants).toHaveBeenCalled()
     expect(result?.id).toBe('a1')
+    // One scoped current-asset read replaces findById's asset+variants reads;
+    // variants are the byte-free rows just persisted.
+    expect(mockRepo.findCurrentById).toHaveBeenCalledWith(db, 'a1', 'global')
+    expect(mockRepo.findById).not.toHaveBeenCalled()
+    expect(result?.filename).toBe('photo.jpg')
+    expect(result?.variants).toHaveLength(1)
+    expect(result?.variants[0]).toEqual(
+      expect.objectContaining({
+        variant: 'thumbnail',
+        format: 'webp',
+        width: 120,
+        height: 120,
+        fileSize: 12,
+        objectKey: expect.stringContaining('.webp'),
+      })
+    )
+    expect(result?.variants[0]).not.toHaveProperty('bytes')
+  })
+
+  it('upload returns undefined and skips vector indexing when the asset was concurrently deleted', async () => {
+    mockRepo.createAsset.mockResolvedValue({ id: 'a1' })
+    mockRepo.findCurrentById.mockResolvedValue(undefined)
+    const defer = vi.fn()
+
+    const result = await assetsService.upload(
+      db,
+      r2,
+      {
+        filename: 'photo.jpg',
+        mimeType: 'image/jpeg',
+        contentBase64: VALID_JPEG_BASE64,
+      },
+      'tenant-1',
+      {},
+      undefined,
+      defer
+    )
+
+    expect(result).toBeUndefined()
+    expect(mockRepo.findCurrentById).toHaveBeenCalledWith(db, 'a1', 'tenant-1')
+    expect(mockRepo.findById).not.toHaveBeenCalled()
+    expect(defer).not.toHaveBeenCalled()
+  })
+
+  it('upload returns concurrent metadata from the current read, not the insert snapshot', async () => {
+    mockRepo.createAsset.mockResolvedValue({ id: 'a1', filename: 'photo.jpg' })
+    mockRepo.findCurrentById.mockResolvedValue({ id: 'a1', filename: 'renamed.jpg' })
+
+    const result = await assetsService.upload(db, r2, {
+      filename: 'photo.jpg',
+      mimeType: 'image/jpeg',
+      contentBase64: VALID_JPEG_BASE64,
+    })
+
+    expect(result?.filename).toBe('renamed.jpg')
+    expect(result?.variants).toEqual([])
   })
 
   it('upload stores createdBy actor reference when provided', async () => {
     mockRepo.createAsset.mockResolvedValue({ id: 'a1' })
-    mockRepo.findById.mockResolvedValue({ id: 'a1', variants: [] })
+    mockRepo.findCurrentById.mockResolvedValue({ id: 'a1' })
 
     await assetsService.upload(
       db,
@@ -152,7 +210,7 @@ describe('assetsService', () => {
 
   it('uploads safe non-image files without generating image variants', async () => {
     mockRepo.createAsset.mockResolvedValue({ id: 'a-doc' })
-    mockRepo.findById.mockResolvedValue({ id: 'a-doc', variants: [] })
+    mockRepo.findCurrentById.mockResolvedValue({ id: 'a-doc' })
 
     await assetsService.upload(db, r2, {
       filename: 'docs/menu.pdf',
@@ -205,7 +263,7 @@ describe('assetsService', () => {
 
   it('does not generate image variants on the Worker when the client did not provide them', async () => {
     mockRepo.createAsset.mockResolvedValue({ id: 'a1' })
-    mockRepo.findById.mockResolvedValue({ id: 'a1', variants: [{ id: 'v1' }] })
+    mockRepo.findCurrentById.mockResolvedValue({ id: 'a1', filename: 'photo.jpg' })
 
     await assetsService.upload(
       db,
@@ -228,7 +286,7 @@ describe('assetsService', () => {
 
   it('upload uses tenant-prefixed object keys for tenant-scoped uploads', async () => {
     mockRepo.createAsset.mockResolvedValue({ id: 'a1' })
-    mockRepo.findById.mockResolvedValue({ id: 'a1', variants: [{ id: 'v1' }] })
+    mockRepo.findCurrentById.mockResolvedValue({ id: 'a1', filename: 'photo.jpg' })
 
     const result = await assetsService.upload(
       db,

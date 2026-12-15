@@ -227,7 +227,8 @@ describe('Main API app (Elysia integration)', () => {
     const { pluginRegistry } = await import('@/plugins/plugin-registry')
     pluginRegistry.clear()
 
-    await importAppModule()
+    const { bootstrapApp } = await importAppModule()
+    await bootstrapApp({ env: mockWorkerEnv })
 
     expect(pluginRegistry.getHookTimeoutMs()).toBe(375)
   })
@@ -237,7 +238,8 @@ describe('Main API app (Elysia integration)', () => {
     const { pluginRegistry } = await import('@/plugins/plugin-registry')
     pluginRegistry.clear()
 
-    await importAppModule()
+    const { bootstrapApp } = await importAppModule()
+    await bootstrapApp({ env: mockWorkerEnv })
 
     expect(pluginRegistry.getHookTimeoutMs()).toBe(250)
   })
@@ -433,6 +435,7 @@ describe('Main API app (Elysia integration)', () => {
   it('registers trusted plugin routes when EDGE_PLUGINS_JSON enables them', async () => {
     mockWorkerEnv.EDGE_PLUGINS_JSON = JSON.stringify([{ name: 'audit-trace', enabled: true }])
     const appModule = await importAppModule()
+    await appModule.bootstrapApp({ env: mockWorkerEnv })
     const app = appModule.createApp() as AppInstance & {
       routes?: Array<{ method: string; path: string }>
       router?: { history?: Array<{ method: string; path: string }> }
@@ -444,6 +447,8 @@ describe('Main API app (Elysia integration)', () => {
       []
     ).map((route) => `${route.method} ${route.path}`)
 
+    const { clearLoadedPlugins } = await import('@/plugins/plugin-loader')
+    clearLoadedPlugins()
     expect(routeSignatures).toContain('GET /api/admin/plugins/audit-trace/health')
   })
 
@@ -866,6 +871,24 @@ describe('Main API app (Elysia integration)', () => {
     )
 
     expect(blocked.status).toBe(429)
+  })
+
+  it('rejects machine-only credentials on user admin routes before session lookup', async () => {
+    const app = await importApp()
+    const { getSession } = buildMockAuth({ user: { id: 'admin', role: 'admin' }, session: { id: 's' } })
+    for (const headers of [
+      { 'x-edgecms-admin-token': 'eca_test_fixture' },
+      { 'x-edgecms-content-token': 'ecr_test_fixture' },
+      { 'x-edgecms-api-key': 'mcp-fixture' },
+      { authorization: 'Bearer ecr_test_fixture' },
+      { authorization: 'Bearer eca_test_fixture' },
+    ] as HeadersInit[]) {
+      const response = await app.handle(new Request('http://localhost/api/admin/entries', {
+        headers: { ...headers, cookie: 'session=fixture' },
+      }))
+      expect(response.status).toBe(401)
+    }
+    expect(getSession).not.toHaveBeenCalled()
   })
 
   it('rejects malformed bearer JWT when JWT validation is configured', async () => {

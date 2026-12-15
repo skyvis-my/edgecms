@@ -6,6 +6,13 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { CommandPalette } from './components/command-palette'
 
+let pathname = '/tenants/test-tenant/collections'
+let role = 'superadmin'
+const workspaces = [
+  { id: 'a', slug: 'alpha', name: 'Alpha', status: 'active' },
+  { id: 'b', slug: 'beta', name: 'Beta', status: 'suspended' },
+  { id: 'c', slug: 'bad/path', name: 'Broken', status: 'active' },
+]
 const mockNavigate = vi.fn()
 const mockAIMutate = vi.fn()
 const mockUseAICommand = {
@@ -18,6 +25,8 @@ const mockDryRunCommandMutateAsync = vi.fn()
 vi.mock('@tanstack/react-router', () => {
   return {
     useNavigate: () => mockNavigate,
+    useRouteContext: () => ({ user: { id: 'user1', role } }),
+    useLocation: () => ({ pathname }),
   }
 })
 
@@ -35,6 +44,8 @@ vi.mock('@/features/commands/use-execute-command', () => ({
 }))
 
 vi.mock('@/features/tenants/api', () => ({
+  useTenants: () => ({ data: workspaces }),
+  useTenantWorkspaces: () => ({ data: workspaces }),
   getCurrentTenantSlug: () => 'test-tenant',
 }))
 
@@ -112,6 +123,37 @@ describe('CommandPalette', () => {
     expect(() => render(<CommandPalette />, { wrapper: createWrapper() })).not.toThrow()
   })
 
+  it('uses global commands and valid workspaces on Home despite stale local storage', async () => {
+    pathname = '/'
+    try {
+      const user = userEvent.setup()
+      render(<CommandPalette open />, { wrapper: createWrapper() })
+      expect(screen.queryByText('Go to Collections')).toBeNull()
+      expect(screen.queryByText('Create Collection')).toBeNull()
+      expect(screen.getByText('Go to Tenants')).toBeDefined()
+      expect(screen.queryByText(/Beta|Broken/)).toBeNull()
+      await user.type(screen.getByPlaceholderText('Type a command or search...'), 'alpha')
+      await user.click(screen.getByText('Open Alpha'))
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/tenants/$tenantSlug/collections', params: { tenantSlug: 'alpha' } })
+      expect(mockAIMutate).not.toHaveBeenCalled()
+    } finally {
+      pathname = '/tenants/test-tenant/collections'
+    }
+  })
+
+  it('hides global administration for an ordinary account', () => {
+    pathname = '/'
+    role = 'viewer'
+    try {
+      render(<CommandPalette open />, { wrapper: createWrapper() })
+      expect(screen.getByText('Go to Dashboard')).toBeDefined()
+      expect(screen.queryByText(/Go to Users|Go to Tenants/)).toBeNull()
+    } finally {
+      pathname = '/tenants/test-tenant/collections'
+      role = 'superadmin'
+    }
+  })
+
   it('opens palette when Cmd+K is pressed', async () => {
     const user = userEvent.setup()
     render(<CommandPalette />, { wrapper: createWrapper() })
@@ -150,7 +192,7 @@ describe('CommandPalette', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Go to Collections')).toBeInTheDocument()
-      expect(screen.getByText('Go to Entries')).toBeInTheDocument()
+      expect(screen.queryByText('Go to Entries')).toBeNull()
       expect(screen.getByText('Go to Webhooks')).toBeInTheDocument()
       expect(screen.getByText('Create Collection')).toBeInTheDocument()
     })
@@ -199,7 +241,8 @@ describe('CommandPalette', () => {
       expect(screen.getByPlaceholderText('Type a command or search...')).toBeInTheDocument()
     })
 
-    const entriesCommand = await screen.findByText('Go to Entries')
+    await user.type(screen.getByPlaceholderText('Type a command or search...'), 'entries')
+    const entriesCommand = await screen.findByText('Go to Collections')
     await user.click(entriesCommand)
 
     await waitFor(() => {
@@ -217,7 +260,7 @@ describe('CommandPalette', () => {
     await user.click(createCollectionCommand)
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: '/tenants/test-tenant/collections/create' })
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/tenants/$tenantSlug/collections/create', params: { tenantSlug: 'test-tenant' } })
     })
   })
 

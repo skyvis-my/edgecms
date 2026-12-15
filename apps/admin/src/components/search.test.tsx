@@ -17,6 +17,7 @@ describe('Search', () => {
     render(<Search placeholder='Find entries' />)
 
     expect(screen.getByText('Find entries')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Find entries' })).toHaveAttribute('aria-keyshortcuts', 'Control+k Meta+k')
     expect(screen.getByText('K')).toBeInTheDocument()
   })
 

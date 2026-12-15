@@ -1,4 +1,4 @@
-import { Link, useLocation } from '@tanstack/react-router'
+import { Link, useLocation, useRouteContext } from '@tanstack/react-router'
 import { Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Input } from '@/components/ui/input'
@@ -18,6 +18,7 @@ import {
 import { useLayout } from '@/context/layout-provider'
 import { useCollections } from '@/features/collections/api/collections-api'
 import { TenantSwitcher } from '@/features/tenants/components/tenant-switcher'
+import { hasGlobalAdminAccess } from '@/lib/admin-role'
 import { useSession } from '@/lib/auth-client'
 import { resolveTenantSlugFromPathname } from '@/lib/tenant-route'
 import { buildNavGroups } from './data/build-nav-groups'
@@ -31,14 +32,20 @@ export function AppSidebar() {
   const { pathname } = useLocation()
   const { state, isMobile, setOpenMobile } = useSidebar()
   const { data: sessionData } = useSession()
+  const { user: routeUser } = useRouteContext({ from: '/_authenticated' })
+  const canManageGlobal = hasGlobalAdminAccess(routeUser?.role)
   const activeTenantSlug = resolveTenantSlugFromPathname(pathname || '/')
   const { data: collections, isLoading: isLoadingCollections } = useCollections({
     enabled: Boolean(activeTenantSlug),
+    tenantSlug: activeTenantSlug,
   })
   const [collectionFilter, setCollectionFilter] = useState('')
   const [debouncedCollectionFilter, setDebouncedCollectionFilter] = useState('')
   const sessionUser = sessionData?.user
-  const navGroups = buildNavGroups(getSidebarNavGroups(activeTenantSlug), activeTenantSlug)
+  const navGroups = buildNavGroups(
+    getSidebarNavGroups(activeTenantSlug, canManageGlobal),
+    activeTenantSlug
+  )
   useEffect(() => {
     const timeout = window.setTimeout(() => {
       setDebouncedCollectionFilter(collectionFilter)
@@ -87,7 +94,7 @@ export function AppSidebar() {
                 <Input
                   value={collectionFilter}
                   onChange={(event) => setCollectionFilter(event.target.value)}
-                  placeholder='Filter entries...'
+                  placeholder='Filter collections...'
                   className='h-8 pl-7 text-xs'
                   aria-label='Filter collections'
                 />

@@ -1,4 +1,5 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSyncExternalStore } from 'react'
 import type { RelationType } from '@/features/entries/api/relations-api'
 import {
   appendListItem,
@@ -10,12 +11,58 @@ import {
   snapshotListQuery,
 } from '@/features/sync/query-cache-optimistic'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
-import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
+import { edenDelete, edenGet, edenPostForTenant, edenPut } from '@/lib/eden-client'
+import {
+  TENANT_SWITCH_EVENT,
+  getCurrentTenantSlug,
+} from '@/lib/tenant-storage'
 import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas/editor'
 
 export const collectionsKeys = {
-  all: ['collections'] as const,
-  detail: (id: string) => ['collections', id] as const,
+  root: ['collections'] as const,
+  all: (tenantSlug: string | null) => ['collections', tenantSlug] as const,
+  detail: (tenantSlug: string | null, id: string) => ['collections', tenantSlug, id] as const,
+  byIdentifier: (tenantSlug: string | null, identifier: string) =>
+    ['collections', tenantSlug, identifier, 'by-identifier'] as const,
+}
+
+function subscribeTenant(notify: () => void) {
+  if (typeof window === 'undefined') return () => {}
+  window.addEventListener(TENANT_SWITCH_EVENT, notify)
+  window.addEventListener('storage', notify)
+  return () => {
+    window.removeEventListener(TENANT_SWITCH_EVENT, notify)
+    window.removeEventListener('storage', notify)
+  }
+}
+
+function useActiveTenantSlug() {
+  return useSyncExternalStore(subscribeTenant, getCurrentTenantSlug, getCurrentTenantSlug)
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new Error('Aborted')
+}
+
+// Await a shared (cache-owned) fetch without letting this observer's
+// cancellation kill the shared request: reject promptly on abort, but
+// leave the underlying fetch running so other observers still get it.
+function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortReason(signal))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      }
+    )
+  })
 }
 
 export type FieldType = AllFieldType
@@ -50,6 +97,15 @@ export type CollectionDefinition = {
   supportedLocales: string[]
   createdAt: string
   updatedAt: string
+}
+
+export function collectionsListQueryOptions(tenantSlug: string | null) {
+  return queryOptions({
+    queryKey: collectionsKeys.all(tenantSlug),
+    queryFn: async ({ signal }) =>
+      edenGet<CollectionDefinition[]>('/admin/collections', { signal, tenantSlug }),
+    staleTime: 5 * 60 * 1000,
+  })
 }
 
 type CreateCollectionInput = {
@@ -105,19 +161,21 @@ const deleteCollectionMutationDescriptor: OfflineMutationDescriptor<string> = {
   path: (id) => `/admin/collections/${id}`,
 }
 
-export function useCollections(options?: { enabled?: boolean }) {
+export function useCollections(options?: { enabled?: boolean; tenantSlug?: string | null }) {
+  const ambient = useActiveTenantSlug()
+  const tenantSlug = options?.tenantSlug === undefined ? ambient : options.tenantSlug
   return useQuery({
-    queryKey: collectionsKeys.all,
-    queryFn: async ({ signal }) => edenGet<CollectionDefinition[]>('/admin/collections', { signal }),
+    ...collectionsListQueryOptions(tenantSlug),
     enabled: options?.enabled ?? true,
-    staleTime: 5 * 60 * 1000,
   })
 }
 
 export function useCollection(id: string) {
+  const tenantSlug = useActiveTenantSlug()
   return useQuery({
-    queryKey: collectionsKeys.detail(id),
-    queryFn: async ({ signal }) => edenGet<CollectionDefinition>(`/admin/collections/${id}`, { signal }),
+    queryKey: collectionsKeys.detail(tenantSlug, id),
+    queryFn: async ({ signal }) =>
+      edenGet<CollectionDefinition>(`/admin/collections/${id}`, { signal, tenantSlug }),
     enabled: !!id,
     staleTime: 5 * 60 * 1000,
   })
@@ -125,19 +183,30 @@ export function useCollection(id: string) {
 
 export function useCollectionByIdentifier(identifier: string) {
   const queryClient = useQueryClient()
+  const tenantSlug = useActiveTenantSlug()
   return useQuery({
-    queryKey: [...collectionsKeys.detail(identifier), 'by-identifier'],
+    queryKey: collectionsKeys.byIdentifier(tenantSlug, identifier),
     queryFn: async ({ signal }) => {
-      const cachedList = queryClient.getQueryData<CollectionDefinition[]>(collectionsKeys.all)
+      const cachedList = queryClient.getQueryData<CollectionDefinition[]>(
+        collectionsKeys.all(tenantSlug)
+      )
       const cachedMatch = cachedList?.find(
         (collection) => collection.id === identifier || collection.slug === identifier
       )
       if (cachedMatch) return cachedMatch
       try {
-        return await edenGet<CollectionDefinition>(`/admin/collections/${identifier}`, { signal })
+        return await edenGet<CollectionDefinition>(`/admin/collections/${identifier}`, {
+          signal,
+          tenantSlug,
+        })
       } catch (error) {
+        if (signal.aborted) throw abortReason(signal)
         const collections =
-          cachedList ?? (await edenGet<CollectionDefinition[]>('/admin/collections', { signal }))
+          cachedList ??
+          (await awaitWithAbort(
+            queryClient.fetchQuery(collectionsListQueryOptions(tenantSlug)),
+            signal
+          ))
         const matched = collections.find((collection) => collection.slug === identifier)
         if (matched) return matched
         throw error
@@ -149,35 +218,42 @@ export function useCollectionByIdentifier(identifier: string) {
 }
 
 export function useCreateCollection() {
+  const tenantSlug = useActiveTenantSlug()
   return useOfflineMutation<
     CollectionDefinition,
     CreateCollectionInput,
-    { previousCollections: CollectionDefinition[] }
+    { previousCollections: CollectionDefinition[]; tenantSlug: string | null }
   >({
     descriptor: createCollectionMutationDescriptor,
-    runOnline: (input) => edenPost<CollectionDefinition>('/admin/collections', input),
+    runOnline: (input) =>
+      edenPostForTenant<CollectionDefinition>('/admin/collections', input, tenantSlug),
     buildOfflineResult: (_queryClient, input) => buildOptimisticCollection(input),
     onMutateOptimistic: async (queryClient, input) => {
       const previousCollections = await snapshotListQuery<CollectionDefinition>(
         queryClient,
-        collectionsKeys.all
+        collectionsKeys.all(tenantSlug)
       )
       const optimistic = buildOptimisticCollection(input)
-      appendListItem(queryClient, collectionsKeys.all, optimistic)
-      return { previousCollections }
+      appendListItem(queryClient, collectionsKeys.all(tenantSlug), optimistic)
+      return { previousCollections, tenantSlug }
     },
     onRollbackOptimistic: (queryClient, context) => {
       if (context?.previousCollections) {
-        restoreQuerySnapshot(queryClient, collectionsKeys.all, context.previousCollections)
+        restoreQuerySnapshot(
+          queryClient,
+          collectionsKeys.all(context.tenantSlug),
+          context.previousCollections
+        )
       }
     },
     onMutationSuccess: (queryClient) => {
-      queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
+      queryClient.invalidateQueries({ queryKey: collectionsKeys.all(tenantSlug) })
     },
   })
 }
 
 export function useUpdateCollection() {
+  const tenantSlug = useActiveTenantSlug()
   return useOfflineMutation<
     CollectionDefinition,
     { id: string; input: UpdateCollectionInput },
@@ -185,12 +261,16 @@ export function useUpdateCollection() {
       previousCollections: CollectionDefinition[]
       previousDetail: CollectionDefinition | null
       id: string
+      tenantSlug: string | null
     }
   >({
     descriptor: updateCollectionMutationDescriptor,
-    runOnline: ({ id, input }) => edenPut<CollectionDefinition>(`/admin/collections/${id}`, input),
+    runOnline: ({ id, input }) =>
+      edenPut<CollectionDefinition>(`/admin/collections/${id}`, input, { tenantSlug }),
     buildOfflineResult: (queryClient, { id, input }) => {
-      const cached = queryClient.getQueryData<CollectionDefinition>(collectionsKeys.detail(id))
+      const cached = queryClient.getQueryData<CollectionDefinition>(
+        collectionsKeys.detail(tenantSlug, id)
+      )
       return {
         ...(cached ?? buildOptimisticCollection({ name: id, fields: [] })),
         ...input,
@@ -201,69 +281,86 @@ export function useUpdateCollection() {
     onMutateOptimistic: async (queryClient, { id, input }) => {
       const previousCollections = await snapshotListQuery<CollectionDefinition>(
         queryClient,
-        collectionsKeys.all
+        collectionsKeys.all(tenantSlug)
       )
       const previousDetail = await snapshotDetailQuery<CollectionDefinition>(
         queryClient,
-        collectionsKeys.detail(id)
+        collectionsKeys.detail(tenantSlug, id)
       )
 
-      mapListItems(queryClient, collectionsKeys.all, (collection: CollectionDefinition) =>
+      mapListItems(queryClient, collectionsKeys.all(tenantSlug), (collection: CollectionDefinition) =>
         collection.id === id
           ? { ...collection, ...input, updatedAt: new Date().toISOString() }
           : collection
       )
-      patchDetail(queryClient, collectionsKeys.detail(id), (detail: CollectionDefinition) => ({
-        ...detail,
-        ...input,
-        updatedAt: new Date().toISOString(),
-      }))
+      patchDetail(
+        queryClient,
+        collectionsKeys.detail(tenantSlug, id),
+        (detail: CollectionDefinition) => ({
+          ...detail,
+          ...input,
+          updatedAt: new Date().toISOString(),
+        })
+      )
 
-      return { previousCollections, previousDetail, id }
+      return { previousCollections, previousDetail, id, tenantSlug }
     },
     onRollbackOptimistic: (queryClient, context) => {
       if (context?.previousCollections) {
-        restoreQuerySnapshot(queryClient, collectionsKeys.all, context.previousCollections)
+        restoreQuerySnapshot(
+          queryClient,
+          collectionsKeys.all(context.tenantSlug),
+          context.previousCollections
+        )
       }
       if (context?.id && context.previousDetail) {
         restoreQuerySnapshot(
           queryClient,
-          collectionsKeys.detail(context.id),
+          collectionsKeys.detail(context.tenantSlug, context.id),
           context.previousDetail
         )
       }
     },
     onMutationSuccess: (queryClient, data) => {
-      queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
-      queryClient.invalidateQueries({ queryKey: collectionsKeys.detail(data.id) })
+      queryClient.invalidateQueries({ queryKey: collectionsKeys.all(tenantSlug) })
+      queryClient.invalidateQueries({ queryKey: collectionsKeys.detail(tenantSlug, data.id) })
     },
   })
 }
 
 export function useDeleteCollection() {
-  return useOfflineMutation<void, string, { previousCollections: CollectionDefinition[] }>({
+  const tenantSlug = useActiveTenantSlug()
+  return useOfflineMutation<
+    void,
+    string,
+    { previousCollections: CollectionDefinition[]; tenantSlug: string | null }
+  >({
     descriptor: deleteCollectionMutationDescriptor,
-    runOnline: (id) => edenDelete(`/admin/collections/${id}`),
+    runOnline: (id) => edenDelete(`/admin/collections/${id}`, { tenantSlug }),
     buildOfflineResult: () => undefined,
     onMutateOptimistic: async (queryClient, id) => {
       const previousCollections = await snapshotListQuery<CollectionDefinition>(
         queryClient,
-        collectionsKeys.all
+        collectionsKeys.all(tenantSlug)
       )
       filterListItems(
         queryClient,
-        collectionsKeys.all,
+        collectionsKeys.all(tenantSlug),
         (collection: CollectionDefinition) => collection.id !== id
       )
-      return { previousCollections }
+      return { previousCollections, tenantSlug }
     },
     onRollbackOptimistic: (queryClient, context) => {
       if (context?.previousCollections) {
-        restoreQuerySnapshot(queryClient, collectionsKeys.all, context.previousCollections)
+        restoreQuerySnapshot(
+          queryClient,
+          collectionsKeys.all(context.tenantSlug),
+          context.previousCollections
+        )
       }
     },
     onMutationSuccess: (queryClient) => {
-      queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
+      queryClient.invalidateQueries({ queryKey: collectionsKeys.all(tenantSlug) })
     },
   })
 }

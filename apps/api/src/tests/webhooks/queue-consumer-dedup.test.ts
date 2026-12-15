@@ -1,3 +1,6 @@
+import { deliveryCacheKey, prefetchDeliveryRows, type DeliveryRow } from '../../webhooks/delivery-state'
+import { drizzle as sqliteDrizzle } from 'drizzle-orm/bun-sqlite'
+import { createMigratedTestDb } from '../audit/audit-test-db'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import { drizzle } from 'drizzle-orm/d1'
 import type { Env } from '@/env'
@@ -118,6 +121,62 @@ describe('queue consumer dedup (H2)', () => {
   afterEach(() => {
     vi.clearAllMocks()
     mockFetch.mockReset()
+  })
+
+  it('bounds D1 bindings and leaves failed chunks available for lazy retry', async () => {
+    const { sqlite } = createMigratedTestDb()
+    const bindings: number[] = []
+    try {
+      const db = sqliteDrizzle(sqlite, { logger: { logQuery(_sql, params) {
+        bindings.push(params.length)
+        if (bindings.length === 1) throw new Error('temporary failure')
+      } } })
+      const messages = Array.from({ length: 51 }, (_, i) => queueMessage(buildMessage(String(i))))
+      messages.push(queueMessage(buildMessage('0')))
+      const cache = new Map<string, Promise<DeliveryRow | undefined>>()
+      await prefetchDeliveryRows(
+        db as unknown as ReturnType<typeof drizzle>, createBatch(messages).messages, cache
+      )
+      expect(bindings).toEqual([100, 2])
+      expect(cache.has(deliveryCacheKey('webhook-1', '0'))).toBe(false)
+      expect(cache.has(deliveryCacheKey('webhook-1', '50'))).toBe(true)
+      expect(deliveryCacheKey('a:b', 'c')).not.toBe(deliveryCacheKey('a', 'b:c'))
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('reads only claim state for requested event and webhook pairs', async () => {
+    const { sqlite } = createMigratedTestDb()
+    const reads: Array<{ sql: string, params: string[] }> = []
+    try {
+      for (const hook of ['a', 'b']) {
+        sqlite.run(`INSERT INTO webhooks (id, url, events, secret, created_at, updated_at)
+          VALUES (?, 'https://example.com', '["entry.created"]', 'test', '2026', '2026')`, [hook])
+        for (const event of ['x', 'y']) {
+          sqlite.run(`INSERT INTO webhook_deliveries
+            (id, webhook_id, event_id, event_type, payload, status, created_at)
+            VALUES (?, ?, ?, 'entry.created', '{}', 'delivered', '2026')`, [hook + event, hook, event])
+        }
+      }
+      const db = sqliteDrizzle(sqlite, { logger: { logQuery(sql, params) {
+        if (sql.includes('from "webhook_deliveries"')) reads.push({ sql, params: params.map(String) })
+      } } })
+      ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(db)
+      const messages = [
+        queueMessage({ ...buildMessage('x'), webhookId: 'a' }),
+        queueMessage({ ...buildMessage('y'), webhookId: 'b' }),
+      ]
+      await handleQueue(createBatch(messages), mockEnv)
+      for (const msg of messages) expect(msg.ack).toHaveBeenCalledTimes(1)
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(reads).toHaveLength(1)
+      const read = reads[0]!
+      expect(sqlite.query(read.sql).all(...read.params)).toHaveLength(2)
+      expect(read.sql).not.toMatch(/payload|response_body/)
+    } finally {
+      sqlite.close()
+    }
   })
 
   it('delivering the same event twice yields one delivery row and one POST', async () => {

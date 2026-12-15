@@ -1,3 +1,4 @@
+import { registerQueryClient } from '@/lib/query-client'
 import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
@@ -80,6 +81,8 @@ const queryClient = new QueryClient({
     },
   }),
 })
+
+registerQueryClient(queryClient)
 
 const router = createRouter({
   ...(import.meta.env.BASE_URL === '/cms/' ? { basepath: '/cms' } : {}),

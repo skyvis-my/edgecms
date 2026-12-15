@@ -16,6 +16,7 @@ export interface ServiceMatrixCardProps {
   serviceRows: ServiceRow[]
   degradedServicesCount: number
   healthLoading: boolean
+  telemetryAvailable: boolean
   getStatusTone: (status: string) => string
   getStatusBadgeVariant: (status: string) => 'default' | 'secondary' | 'destructive'
   getServiceAction: (status: string) => string
@@ -25,22 +26,25 @@ export function ServiceMatrixCard({
   serviceRows,
   degradedServicesCount,
   healthLoading,
+  telemetryAvailable,
   getStatusTone,
   getStatusBadgeVariant,
   getServiceAction,
 }: ServiceMatrixCardProps) {
   return (
-    <Card>
+    <Card id='dashboard-services' tabIndex={-1} className='min-w-0 scroll-mt-20'>
       <CardHeader className='flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between'>
         <div>
           <CardTitle className='text-base'>Service Matrix</CardTitle>
-          <p className='text-sm text-muted-foreground'>
-            Live health from the Worker runtime probes.
-          </p>
+          <p className='text-sm text-foreground/80'>Live health from the Worker runtime probes.</p>
         </div>
-        <Badge variant={degradedServicesCount === 0 ? 'default' : 'destructive'}>
-          {degradedServicesCount === 0 ? 'All clear' : `${degradedServicesCount} flagged`}
-        </Badge>
+        {!telemetryAvailable ? (
+          <Badge variant='secondary'>Telemetry unavailable</Badge>
+        ) : (
+          <Badge variant={degradedServicesCount === 0 ? 'default' : 'destructive'}>
+            {degradedServicesCount === 0 ? 'All clear' : `${degradedServicesCount} flagged`}
+          </Badge>
+        )}
       </CardHeader>
       <CardContent>
         {healthLoading ? (
@@ -50,48 +54,67 @@ export function ServiceMatrixCard({
             ))}
           </div>
         ) : (
-          <div className='overflow-hidden rounded-md border'>
-            <Table>
-              <TableHeader>
+          <div className='@container/matrix rounded-lg border'>
+            <Table className='table-fixed [&_td]:whitespace-normal @max-lg/matrix:block @max-lg/matrix:[&_tbody]:block @max-lg/matrix:[&_td]:block'>
+              <TableHeader className='@max-lg/matrix:sr-only'>
                 <TableRow>
-                  <TableHead>Service</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Latency</TableHead>
-                  <TableHead>Binding</TableHead>
+                  <TableHead className='w-[40%]'>Service</TableHead>
+                  <TableHead className='w-[18%]'>Status</TableHead>
+                  <TableHead className='w-[17%]'>Latency</TableHead>
                   <TableHead>Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {serviceRows.map((service) => {
                   const Icon = service.icon
+                  // A stale/unavailable sample must not render green ok rows
+                  // under the unavailable header: demote ok to unknown until
+                  // a fresh probe lands.
+                  const displayStatus =
+                    !telemetryAvailable && service.status === 'ok' ? 'unknown' : service.status
                   return (
-                    <TableRow key={service.key}>
-                      <TableCell>
+                    <TableRow
+                      key={service.key}
+                      className='@max-lg/matrix:grid @max-lg/matrix:grid-cols-2 @max-lg/matrix:items-center @max-lg/matrix:py-2'
+                    >
+                      <TableCell className='@max-lg/matrix:col-span-2'>
                         <div className='flex items-start gap-3'>
-                          <Icon className={cn('mt-0.5 h-4 w-4', getStatusTone(service.status))} />
-                          <div>
-                            <div className='font-medium'>{service.name}</div>
-                            <div className='text-xs text-muted-foreground'>
+                          <Icon
+                            className={cn('mt-0.5 size-4 shrink-0', getStatusTone(displayStatus))}
+                          />
+                          <div className='min-w-0'>
+                            <div className='flex flex-wrap items-center gap-x-2 gap-y-1 font-medium'>
+                              {service.name}
+                              <code className='rounded bg-muted px-1.5 py-0.5 text-xs wrap-anywhere'>
+                                <span className='sr-only'>Binding </span>
+                                {service.binding}
+                              </code>
+                            </div>
+                            <div className='text-sm text-foreground/80'>
                               {service.owner} - {service.detail}
                             </div>
                           </div>
                         </div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={getStatusBadgeVariant(service.status)} className='capitalize'>
-                          {service.status}
+                        <Badge
+                          variant={getStatusBadgeVariant(displayStatus)}
+                          className={cn(
+                            'capitalize',
+                            displayStatus === 'ok' &&
+                              'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200'
+                          )}
+                        >
+                          {displayStatus}
                         </Badge>
                       </TableCell>
-                      <TableCell className='text-sm'>
-                        {service.latencyLabel ?? 'Probe only'}
+                      <TableCell className='text-sm tabular-nums'>
+                        {telemetryAvailable
+                          ? (service.latencyLabel ?? 'Probe only')
+                          : 'Probe only'}
                       </TableCell>
-                      <TableCell>
-                        <code className='rounded bg-muted px-2 py-0.5 text-xs'>
-                          {service.binding}
-                        </code>
-                      </TableCell>
-                      <TableCell className='text-sm text-muted-foreground'>
-                        {getServiceAction(service.status)}
+                      <TableCell className='@max-lg/matrix:col-span-2 text-sm font-medium text-foreground'>
+                        {getServiceAction(displayStatus)}
                       </TableCell>
                     </TableRow>
                   )

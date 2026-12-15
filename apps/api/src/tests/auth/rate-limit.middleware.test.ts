@@ -76,3 +76,53 @@ describe('rate limit middleware', () => {
     expect(third.allowed).toBe(false)
   })
 })
+
+describe('distributed counter reconciliation', () => {
+  afterEach(() => __resetRateLimitState())
+
+  it('stops KV work at the local limit despite stale reads, then reopens on time', async () => {
+    let reads = 0
+    const writes: number[] = []
+    const ttls: number[] = []
+    const kv = {
+      get: async () => ++reads % 2 ? null : JSON.stringify({ count: 1, resetAt: 1000 }),
+      put: async (_key: string, value: string, options: { expirationTtl: number }) => {
+        writes.push(JSON.parse(value).count)
+        ttls.push(options.expirationTtl)
+      },
+    } as unknown as KVNamespace
+    const consume = (now: number) => consumeRateLimitDistributed('stale', { kv, now, windowMs: 1000, limit: 3 })
+    for (let i = 0; i < 100; i++) expect((await consume(i)).allowed).toBe(i < 3)
+    expect(reads).toBe(3)
+    expect(writes).toEqual([1, 2, 3])
+    expect(ttls).toEqual([60, 60, 60])
+    expect((await consume(1000)).remaining).toBe(2)
+  })
+
+  it('rechecks local progress after concurrent KV reads and respects a higher remote count', async () => {
+    let writes = 0
+    const kv = {
+      get: async () => JSON.stringify({ count: 8, resetAt: 2000 }),
+      put: async () => { writes++ },
+    } as unknown as KVNamespace
+    const results = await Promise.all(Array.from({ length: 8 }, () =>
+      consumeRateLimitDistributed('shared', { kv, now: 10, limit: 10 })
+    ))
+    expect(results.filter(r => r.allowed)).toHaveLength(2)
+    expect(writes).toBe(2)
+    __resetRateLimitState()
+    expect((await consumeRateLimitDistributed('shared', { kv, now: 11, limit: 8 })).allowed).toBe(false)
+  })
+
+  it('charges once per request on write failure and enforces the limit during read outages', async () => {
+    const kv = {
+      get: async () => null,
+      put: async () => { throw new Error('unavailable') },
+    } as unknown as KVNamespace
+    const consume = () => consumeRateLimitDistributed('offline', { kv, now: 10, limit: 2 })
+    expect((await consume()).remaining).toBe(1)
+    kv.get = async () => { throw new Error('offline') }
+    expect((await consume()).allowed).toBe(true)
+    expect((await consume()).allowed).toBe(false)
+  })
+})

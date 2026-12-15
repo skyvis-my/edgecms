@@ -8,6 +8,7 @@ import {
 import {
   type AnyElysia,
   getTrustedPluginDefinition,
+  trustedPluginEntries,
   type TrustedPluginAiTool,
   type TrustedPluginAdminMenuItem,
   type TrustedPluginDefinition,
@@ -642,6 +643,25 @@ export class PluginRuntime {
     this.loadedPluginAiTools = []
     this.loadedPluginFields = []
     this.loadedPluginRoutes = []
+  }
+
+  // Worker AOT seals a single route table at build time. Register the built-in
+  // factories once, then enforce the exact routes admitted by runtime bootstrap.
+  createWorkerPluginRoutesController(): AnyElysia {
+    const app = new Elysia() as AnyElysia
+    for (const [pluginName, plugin] of trustedPluginEntries()) {
+      for (const [routeName, factory] of Object.entries(plugin.routes ?? {})) {
+        const route = new Elysia().onBeforeHandle(({ set }) => {
+          if (this.loadedPluginRoutes.some(entry =>
+            entry.pluginName === pluginName && entry.routeName === routeName && entry.createRoute === factory
+          )) return
+          set.status = 404
+          return { success: false, error: { code: 'NOT_FOUND', message: 'Not Found' } }
+        }).use(factory())
+        app.use(route)
+      }
+    }
+    return app
   }
 
   createLoadedPluginRoutesController(): AnyElysia {

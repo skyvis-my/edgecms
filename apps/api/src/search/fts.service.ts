@@ -91,7 +91,7 @@ export const ftsService = {
 
     const tenantScope = tenantId ?? 'global'
     try {
-      await this.ensureFtsTable(db)
+      // Migration 0036 or the first indexing write creates the table. Searches stay read-only.
       const matchQuery = `${cleanQuery}*`
 
       const rows = (await db.all(sql`

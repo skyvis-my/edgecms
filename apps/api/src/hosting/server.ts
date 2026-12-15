@@ -18,6 +18,7 @@ async function main() {
   const { createApp, createD1UsageRollupSink, warmPublicCacheInBackground } = await import('@/app')
   const { ensureWorkerBootstrapped } = await import('@/runtime/bootstrap')
 
+  await ensureWorkerBootstrapped(bindings.env)
   const app = createApp({
     host: {
       usageSink: createD1UsageRollupSink({
@@ -25,8 +26,6 @@ async function main() {
       }),
     },
   })
-
-  await ensureWorkerBootstrapped(bindings.env)
 
   const server = Bun.serve({
     port: config.port,

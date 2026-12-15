@@ -85,6 +85,30 @@ describe('assetsRepository', () => {
     expect(result).toBeUndefined()
   })
 
+  it('findCurrentById returns the scoped asset row without a variants read', async () => {
+    const asset = { id: 'a1', tenantId: 'global', filename: 'x.png' }
+    const db = createChainableDb({
+      selectResults: [[asset]],
+    })
+
+    const result = await assetsRepository.findCurrentById(db as unknown as Database, 'a1', 'global')
+    expect(result).toEqual(asset)
+    expect(result).not.toHaveProperty('variants')
+  })
+
+  it('findCurrentById returns undefined for filtered rows (e.g. soft-deleted assets)', async () => {
+    const db = createChainableDb({
+      selectResults: [[]],
+    })
+
+    const result = await assetsRepository.findCurrentById(
+      db as unknown as Database,
+      'soft-deleted',
+      'global'
+    )
+    expect(result).toBeUndefined()
+  })
+
   it('persists blurhash and dimensions on assets', async () => {
     const now = new Date().toISOString()
     const createdRows = [

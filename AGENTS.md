@@ -18,7 +18,7 @@ The project is split into two primary workspaces:
 *   **Routing:** TanStack Router
 *   **State/Data:** TanStack Query, Zustand
 *   **Charts:** Recharts
-*   **API Client:** `@elysia/eden` (Type-safe client for Elysia)
+*   **API Client:** `@elysia/eden` (note: `@elysia/eden`, not `@elysiajs/eden`). Wrapped by `apps/admin/src/lib/eden-client.ts`. **Not currently end-to-end type-safe:** the contract shim declares `App = Elysia` with no route schema, so route types are not inferred from the server. Do not claim Eden-level route type safety in generated code or reviews.
 
 ### 2. API (`apps/api`)
 *   **Runtime:** Cloudflare Workers
@@ -49,7 +49,7 @@ The project uses `bun` for all lifecycle scripts.
 
 Commands must be run from `apps/api` or via filter:
 
-*   **Generate Migrations:** `bun run --filter edgecms-api db:generate`
+*   **Generate Migrations:** `bun run --filter edgecms-api db:generate` — run the migration journal guard first where present; never edit the journal by hand to force a generate; never rename frozen duplicate-prefixed migration files.
 *   **Migrate (Local):** `bun run --filter edgecms-api db:migrate:local`
 *   **Studio (Local):** `bun run --filter edgecms-api db:studio:local`
 
@@ -62,7 +62,7 @@ Commands must be run from `apps/api` or via filter:
 │   │   ├── src/
 │   │   │   ├── components/ # Shared UI components (shadcn)
 │   │   │   ├── features/   # Feature-based modules (auth, dashboard, etc.)
-│   │   │   ├── lib/        # Core utilities (api-client, auth-client)
+│   │   │   ├── lib/        # Core utilities (eden-client, auth-client)
 │   │   │   └── routes/     # TanStack Router definitions
 │   │   └── vite.config.ts  # Vite configuration (proxy to API)
 │   │
@@ -93,11 +93,11 @@ Commands must be run from `apps/api` or via filter:
 
 *   **Linting:** `oxlint` is used for fast linting (`bun run lint`).
 *   **Testing:**
-    *   Unit/Integration: `bun test` (Vitest-compatible).
+    *   Unit/Integration: `bun test --isolate <files>` always (Vitest-compatible). Bare `bun test` leaks `mock.module` state between files; `bunfig.toml` isolate is ignored by Bun 1.4.4.
     *   E2E: Playwright (`apps/admin/e2e`).
 *   **Type Safety:** Strict TypeScript is enforced. `bun run typecheck` runs `tsc`.
 *   **Code Quality:** Use `bun run check:all` before pushing. It runs merge-marker checks, typechecks, tests, and linter.
-*   **Imports:** Admin app forbids direct `axios` usage; use the typed API client (`@/lib/api-client`).
+*   **Imports:** Admin app forbids direct `axios` usage and forbids the identifier `@/lib/api-client` in new code. Use `@/lib/eden-client`. (PUBLIC retains a legacy `api-client.ts` wrapper; do not add new imports of it.)
 *   **Best Practices:** See `docs/best-practices.md` for project-wide patterns and `docs/elysia-typescript-backend-api-best-practices.md` for ElysiaJS + TypeScript backend API standards.
 
 ## Product Direction (PRD)

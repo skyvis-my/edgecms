@@ -690,6 +690,9 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
         request.method !== 'OPTIONS' &&
         (actorlessPath ||
           request.headers.has('authorization') ||
+          request.headers.has('x-edgecms-content-token') ||
+          request.headers.has('x-edgecms-admin-token') ||
+          request.headers.has('x-edgecms-api-key') ||
           request.headers.has('cookie'))
       ) {
         const category = getRateLimitCategory(pathname, request.method)
@@ -817,6 +820,17 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const shouldCheckAuthorization =
         !usesMcpApiKey(ctx.request, method, pathname, typedEnv) &&
         requiresAuthorizationCheck(pathname, method)
+
+      // This edition accepts user credentials on admin routes. Never silently
+      // substitute a browser session for a hosted token or MCP key.
+      if (shouldCheckAuthorization && pathname.includes('/admin/') && (
+        ctx.request.headers.has('x-edgecms-content-token') ||
+        ctx.request.headers.has('x-edgecms-admin-token') ||
+        ctx.request.headers.has('x-edgecms-api-key')
+      )) {
+        ctx.set.status = 401
+        return createErrorEnvelope('UNAUTHORIZED', 'User authentication required')
+      }
 
       const jwtStep = await checkAccessJwt(ctx.request, typedEnv, shouldCheckAuthorization)
       if (!jwtStep.ok) {

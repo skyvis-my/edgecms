@@ -7,7 +7,7 @@ import type { Env } from './env'
 
 export { ensureWorkerBootstrapped, resetWorkerBootstrapStateForTests } from './runtime/bootstrap'
 
-export const app = createApp()
+export const app = createApp({ workerPluginRoutes: true })
 
 const LIVE_HEALTH_HEADERS: Record<string, string> = {
   'content-type': 'application/json; charset=utf-8',

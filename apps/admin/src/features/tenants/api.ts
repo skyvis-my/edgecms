@@ -157,11 +157,25 @@ export function useCurrentTenantSlug() {
   })
 }
 
-export function useTenants() {
+export type TenantsQueryOptions = {
+  refetchInterval?: number | false
+}
+
+// Polling is opt-in per observer: the dashboard passes a 60s interval so a
+// failed tenant fetch recovers on the next poll (and on reconnect), while
+// other surfaces keep the default no-poll behaviour with the 10-minute
+// stale time below.
+export function useTenants(enabled = true, options?: TenantsQueryOptions) {
+  const refetchInterval = options?.refetchInterval ?? false
   return useQuery({
+    // /admin/tenants is global. Reuse only within the current login.
+    meta: { dashboardReuseMs: 60_000 },
     queryKey: tenantsKeys.all,
     queryFn: async ({ signal }) => edenGet<Tenant[]>('/admin/tenants', { signal }),
-    staleTime: 10 * 60 * 1000,
+    enabled,
+    staleTime: refetchInterval || 10 * 60 * 1000,
+    refetchInterval,
+    ...(refetchInterval ? { refetchOnReconnect: true as const } : {}),
   })
 }
 

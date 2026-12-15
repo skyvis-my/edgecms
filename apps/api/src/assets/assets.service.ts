@@ -169,10 +169,9 @@ async function storeVariantsOrRollback(params: {
         },
       })
     )
-    await assetsRepository.createVariants(
-      params.db,
-      params.variantRows.map(({ bytes: _bytes, ...row }) => row)
-    )
+    const variants = params.variantRows.map(({ bytes: _bytes, ...row }) => row)
+    await assetsRepository.createVariants(params.db, variants)
+    return variants
   } catch (err) {
     await Promise.allSettled(
       [...uploadedVariantKeys, params.originalKey].map((key) => params.r2.delete(key))
@@ -287,11 +286,14 @@ export const assetsService = {
       createdAt: now,
     })
 
-    await storeVariantsOrRollback({ db, r2, variantRows, assetId, originalKey, mimeType })
+    const variants = await storeVariantsOrRollback({ db, r2, variantRows, assetId, originalKey, mimeType })
 
-    const createdAsset = await assetsRepository.findById(db, asset.id, tenantScope)
+    // Recheck deletion and current metadata after storage, reusing the byte-free variant rows.
+    const currentAsset = await assetsRepository.findCurrentById(db, asset.id, tenantScope)
+    if (!currentAsset) return undefined
+    const createdAsset: AssetWithVariants = { ...currentAsset, variants }
 
-    if (createdAsset && workerEnv) {
+    if (workerEnv) {
       scheduleAssetVectorWork(
         indexAssetVector(workerEnv, createdAsset, tenantScope).catch((error) => {
           logger.warn('asset_vector_index_failed', {

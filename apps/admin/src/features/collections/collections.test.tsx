@@ -6,13 +6,17 @@ import {
   createQueryWrapper,
   mockEdenClient,
   mockOfflineSync,
-  mockTenantStorage,
   stubNavigatorOnline,
 } from '../../../test-utils/api-test-helpers'
 
-const { edenGet, edenPost, edenPut, edenDelete } = mockEdenClient()
+const { edenGet, edenPostForTenant, edenPut, edenDelete } = mockEdenClient()
 const { commandQueueAdd } = mockOfflineSync()
-mockTenantStorage()
+vi.mock('@/lib/tenant-storage', () => ({
+  ACTIVE_TENANT_STORAGE_KEY: 'edgecms:active-tenant',
+  TENANT_SWITCH_EVENT: 'edgecms:tenant-switch',
+  getCurrentTenantSlug: () => 'test-tenant',
+  setCurrentTenantSlug: vi.fn(),
+}))
 
 describe('collections api hooks', () => {
   beforeEach(() => {
@@ -30,8 +34,12 @@ describe('collections api hooks', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(result.current.data).toEqual([{ id: 'c1', name: 'Posts', slug: 'posts' }])
-    expect(edenGet).toHaveBeenCalledWith('/admin/collections', expect.objectContaining({ signal: expect.any(AbortSignal) }))
-    expect(collectionsKeys.all).toEqual(['collections'])
+    expect(edenGet).toHaveBeenCalledWith('/admin/collections', {
+      signal: expect.any(AbortSignal),
+      tenantSlug: 'test-tenant',
+    })
+    expect(collectionsKeys.all('test-tenant')).toEqual(['collections', 'test-tenant'])
+    expect(collectionsKeys.detail('test-tenant', 'c1')).toEqual(['collections', 'test-tenant', 'c1'])
   })
 
   it('keeps the collection empty state action-oriented', async () => {
@@ -53,7 +61,7 @@ describe('collections api hooks', () => {
     const { collectionsKeys, useCreateCollection } = await import(
       `./api/collections-api`
     )
-    edenPost.mockResolvedValueOnce({ id: 'c2', name: 'Products', slug: 'products' })
+    edenPostForTenant.mockResolvedValueOnce({ id: 'c2', name: 'Products', slug: 'products' })
     const { wrapper, invalidateSpy } = createQueryWrapper()
     const { result } = renderHook(() => useCreateCollection(), { wrapper })
 
@@ -62,11 +70,15 @@ describe('collections api hooks', () => {
       fields: [],
     })
 
-    expect(edenPost).toHaveBeenCalledWith('/admin/collections', {
-      name: 'Products',
-      fields: [],
-    })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all })
+    expect(edenPostForTenant).toHaveBeenCalledWith(
+      '/admin/collections',
+      {
+        name: 'Products',
+        fields: [],
+      },
+      'test-tenant'
+    )
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all('test-tenant') })
   })
 
   it('updates and deletes collection with expected invalidations', async () => {
@@ -81,14 +93,20 @@ describe('collections api hooks', () => {
 
     const updateHook = renderHook(() => useUpdateCollection(), { wrapper })
     await updateHook.result.current.mutateAsync({ id: 'c1', input: { name: 'Posts 2' } })
-    expect(edenPut).toHaveBeenCalledWith('/admin/collections/c1', { name: 'Posts 2' })
+    expect(edenPut).toHaveBeenCalledWith('/admin/collections/c1', { name: 'Posts 2' }, {
+      tenantSlug: 'test-tenant',
+    })
 
     const deleteHook = renderHook(() => useDeleteCollection(), { wrapper })
     await deleteHook.result.current.mutateAsync('c1')
-    expect(edenDelete).toHaveBeenCalledWith('/admin/collections/c1')
+    expect(edenDelete).toHaveBeenCalledWith('/admin/collections/c1', {
+      tenantSlug: 'test-tenant',
+    })
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.detail('c1') })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all('test-tenant') })
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: collectionsKeys.detail('test-tenant', 'c1'),
+    })
   })
 
   it('queues create mutation offline for sync replay', async () => {
@@ -103,7 +121,7 @@ describe('collections api hooks', () => {
       fields: [],
     })
 
-    expect(edenPost).not.toHaveBeenCalled()
+    expect(edenPostForTenant).not.toHaveBeenCalled()
     expect(commandQueueAdd).toHaveBeenCalledWith(
       expect.objectContaining({
         envelope: expect.objectContaining({

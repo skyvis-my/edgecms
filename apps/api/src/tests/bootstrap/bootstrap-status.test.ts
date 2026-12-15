@@ -45,8 +45,20 @@ describe('GET /api/bootstrap/status', () => {
     expect(await fetchBootstrapStatus()).toEqual({ needsOnboarding: false, userCount: 3 })
   })
 
-  it('fails safe to onboarding required on repository error', async () => {
+  // Was: 'fails safe to onboarding required on repository error' pinning
+  // 200 {needsOnboarding:true}. A failed probe is "could not look", not
+  // "instance is empty": asserting needsOnboarding with a success status
+  // routed every existing user to setup during any D1 blip. Pin instead:
+  // 503, no onboarding claim, no userCount, stable error code.
+  it('reports unavailability, not onboarding, on repository error', async () => {
     mockCountAll.mockRejectedValue(new Error('db failed'))
-    expect(await fetchBootstrapStatus()).toEqual({ needsOnboarding: true, userCount: 0 })
+    const app = await importApp()
+    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
+
+    expect(response.status).toBe(503)
+    const body = (await response.json()) as Record<string, unknown>
+    expect(body.needsOnboarding).toBeUndefined()
+    expect(body.userCount).toBeUndefined()
+    expect(body.error).toBe('bootstrap_status_unavailable')
   })
 })

@@ -60,6 +60,24 @@ export type DashboardSummary = {
   assets: AssetUsageSummary
 }
 
+// Treat a partial or malformed response as one failed source, never as zero usage.
+export function validateDashboardSummary(summary: DashboardSummary): DashboardSummary {
+  const { stats, webhooks, assets } = summary ?? {}
+  const counts = [
+    stats?.collections, stats?.entries, stats?.publishedEntries,
+    webhooks?.total, webhooks?.enabled, webhooks?.failed, webhooks?.pending, webhooks?.delivered,
+    assets?.assetCount, assets?.totalBytes,
+  ]
+  if (
+    typeof assets?.tenantId !== 'string' ||
+    !assets.tenantId.trim() ||
+    !counts.every((value) => Number.isSafeInteger(value) && value >= 0)
+  ) {
+    throw new Error('Incomplete dashboard summary')
+  }
+  return summary
+}
+
 export type ServiceRow = {
   key: string
   name: string
@@ -189,15 +207,15 @@ export function getHealthStatusLabel(status: HealthStatus['status'] | undefined)
 
 export function getStatusBadgeVariant(status: string) {
   if (status === 'ok') return 'default'
-  if (status === 'missing') return 'secondary'
+  if (status === 'missing' || status === 'unknown') return 'secondary'
   return 'destructive'
 }
 
 export function getStatusTone(status: string) {
-  if (status === 'ok') return 'text-emerald-500'
-  if (status === 'missing') return 'text-amber-500'
+  if (status === 'ok') return 'text-emerald-700 dark:text-emerald-400'
+  if (status === 'missing' || status === 'unknown') return 'text-amber-700 dark:text-amber-400'
   if (status === 'error') return 'text-destructive'
-  return 'text-muted-foreground'
+  return 'text-amber-700 dark:text-amber-400'
 }
 
 export function formatRelativeTime(timestamp: string | undefined) {
@@ -216,22 +234,24 @@ export function formatRelativeTime(timestamp: string | undefined) {
   return `${diffHours}h ago`
 }
 
-function statusToScore(status: string) {
+function statusToScore(status: string): number | null {
   if (status === 'ok') return 100
   if (status === 'missing') return 50
   if (status === 'error') return 0
-  return 25
+  return null
 }
 
-export function scoreToReadiness(score: number) {
-  if (score >= 90) return 'Production ready'
+export function scoreToReadiness(score: number | null) {
+  if (score === null) return 'Insufficient telemetry — readiness unknown'
+  if (score === 100) return 'Production ready'
   if (score >= 70) return 'Watch closely'
   return 'Action required'
 }
 
-export function scoreToBarClass(score: number) {
-  if (score >= 90) return 'bg-emerald-500'
-  if (score >= 70) return 'bg-amber-500'
+export function scoreToBarClass(score: number | null) {
+  if (score === null) return 'bg-muted'
+  if (score === 100) return 'bg-emerald-600 dark:bg-emerald-500'
+  if (score >= 70) return 'bg-amber-600 dark:bg-amber-500'
   return 'bg-destructive'
 }
 
@@ -257,21 +277,36 @@ export function buildServiceRows(health: HealthStatus | undefined): ServiceRow[]
   })
 }
 
-export function summarizeServices(serviceRows: ServiceRow[]) {
+export function summarizeServices(serviceRows: ServiceRow[], stale = false) {
   const healthyServices = serviceRows.filter((service) => service.status === 'ok').length
-  const degradedServices = serviceRows.filter((service) => service.status !== 'ok')
+  const degradedServices = serviceRows.filter(
+    (service) => service.status === 'error' || service.status === 'missing'
+  )
+  const knownScores = serviceRows
+    .map((service) => statusToScore(service.status))
+    .filter((score): score is number => score !== null)
   const readinessScore =
-    serviceRows.length > 0
-      ? Math.round(
-          serviceRows.reduce((total, service) => total + statusToScore(service.status), 0) /
-            serviceRows.length
-        )
-      : 0
+    knownScores.length === serviceRows.length && knownScores.length > 0
+      ? Math.round(knownScores.reduce((total, score) => total + score, 0) / knownScores.length)
+      : null
   const slowestService = serviceRows
     .filter((service) => typeof service.latencyMs === 'number')
     .sort((a, b) => (b.latencyMs ?? 0) - (a.latencyMs ?? 0))[0]
 
-  return { healthyServices, degradedServices, readinessScore, slowestService }
+  return {
+    available: !stale && knownScores.length === serviceRows.length && knownScores.length > 0,
+    healthyServices,
+    degradedServices,
+    readinessScore:
+      stale || readinessScore === null
+        ? null
+        : degradedServices.some((service) => service.status === 'error')
+          ? Math.min(49, readinessScore)
+          : degradedServices.length
+            ? Math.min(69, readinessScore)
+            : readinessScore,
+    slowestService,
+  }
 }
 
 export function formatSlowestServiceLabel(service: ServiceRow | undefined) {
@@ -282,20 +317,22 @@ export function summarizeTenants(tenants: Tenant[] | undefined) {
   const totalTenants = tenants?.length ?? 0
   const activeTenants = tenants?.filter((tenant) => tenant.status === 'active').length ?? 0
   const suspendedTenants = tenants?.filter((tenant) => tenant.status === 'suspended').length ?? 0
-  const totalTenantUsers =
-    tenants?.reduce((total, tenant) => total + (tenant.userCount ?? 0), 0) ?? 0
+  const totalTenantUsers = tenants?.every((tenant) => typeof tenant.userCount === 'number')
+    ? tenants.reduce((total, tenant) => total + (tenant.userCount ?? 0), 0)
+    : null
   const topTenants = tenants
     ?.slice()
     .sort((a, b) => (b.userCount ?? 0) - (a.userCount ?? 0))
     .slice(0, 6)
 
   return {
+    available: tenants !== undefined,
     totalTenants,
     activeTenants,
     suspendedTenants,
     totalTenantUsers,
     tenantCoverage: totalTenants > 0 ? Math.round((activeTenants / totalTenants) * 100) : 0,
-    tenantRiskCount: totalTenants - activeTenants,
+    tenantRiskCount: tenants?.filter((tenant) => tenant.status === 'pending').length ?? 0,
     topTenants,
   }
 }
@@ -305,6 +342,7 @@ export function summarizeContent(stats: SystemStats | undefined) {
   const totalEntries = stats?.entries ?? 0
 
   return {
+    available: stats !== undefined,
     publishedEntries,
     totalEntries,
     collectionCount: stats?.collections ?? 0,
@@ -317,6 +355,7 @@ export function summarizeWebhooks(webhooks: WebhookStatusSummary | undefined) {
   const pendingWebhooks = webhooks?.pending ?? 0
 
   return {
+    available: webhooks !== undefined,
     webhookCount: webhooks?.total ?? 0,
     enabledWebhooks: webhooks?.enabled ?? 0,
     failedWebhooks,
@@ -330,7 +369,11 @@ export function summarizeAssetUsage(assets: AssetUsageSummary | undefined) {
   const assetUsage = assets ? [assets] : undefined
 
   return {
+    available: assets !== undefined,
     assetUsageByTenantId: new Map((assetUsage ?? []).map((usage) => [usage.tenantId, usage])),
+    // The summary endpoint is single-tenant shaped (`tenantId || 'global'`
+    // server-side): totals below describe ONLY this scope, never the fleet.
+    scopeTenantId: assets?.tenantId ?? null,
     totalMediaBytes: assetUsage?.reduce((total, usage) => total + usage.totalBytes, 0) ?? 0,
     totalMediaAssets: assetUsage?.reduce((total, usage) => total + usage.assetCount, 0) ?? 0,
   }
@@ -352,7 +395,7 @@ export function buildIssueRows(input: {
     issueRows.push({
       key: 'webhook-failures',
       label: 'Webhook failures',
-      detail: `${input.failedWebhooks} destination last delivery failed`,
+      detail: `Latest delivery failed for ${input.failedWebhooks} ${input.failedWebhooks === 1 ? 'destination' : 'destinations'}`,
       tone: 'text-destructive',
     })
   }
@@ -361,8 +404,8 @@ export function buildIssueRows(input: {
     issueRows.push({
       key: 'telemetry-errors',
       label: 'Telemetry fetch errors',
-      detail: `${input.staleTelemetryIssues} dashboard source unavailable`,
-      tone: 'text-amber-500',
+      detail: `${input.staleTelemetryIssues} dashboard ${input.staleTelemetryIssues === 1 ? 'source' : 'sources'} unavailable`,
+      tone: 'text-amber-700 dark:text-amber-400',
     })
   }
 
@@ -390,7 +433,7 @@ export function buildNextActions(input: {
       icon: AlertTriangle,
       tone: 'text-destructive',
       title: 'Webhook delivery failures',
-      detail: `${input.failedWebhooks} webhook destinations report failed last delivery.`,
+      detail: `Review the latest failure at ${input.failedWebhooks} webhook ${input.failedWebhooks === 1 ? 'destination' : 'destinations'}.`,
     })
   }
 
@@ -398,9 +441,9 @@ export function buildNextActions(input: {
     actions.push({
       key: 'webhook-pending',
       icon: Clock,
-      tone: 'text-amber-500',
+      tone: 'text-amber-700 dark:text-amber-400',
       title: 'Webhook deliveries pending',
-      detail: `${input.pendingWebhooks} webhook destinations have delivery still pending.`,
+      detail: `Delivery is pending for ${input.pendingWebhooks} webhook ${input.pendingWebhooks === 1 ? 'destination' : 'destinations'}.`,
     })
   }
 
@@ -408,9 +451,9 @@ export function buildNextActions(input: {
     actions.push({
       key: 'tenant-risk',
       icon: Users,
-      tone: 'text-amber-500',
+      tone: 'text-amber-700 dark:text-amber-400',
       title: 'Tenant access review',
-      detail: `${input.tenantRiskCount} tenant workspaces are not active.`,
+      detail: `${input.tenantRiskCount} ${input.tenantRiskCount === 1 ? 'workspace' : 'workspaces'} pending activation.`,
     })
   }
 
@@ -418,9 +461,9 @@ export function buildNextActions(input: {
     actions.push({
       key: 'telemetry-errors',
       icon: RefreshCw,
-      tone: 'text-amber-500',
+      tone: 'text-amber-700 dark:text-amber-400',
       title: 'Telemetry unavailable',
-      detail: `${input.staleTelemetryIssues} dashboard data source failed to load.`,
+      detail: `${input.staleTelemetryIssues} dashboard data ${input.staleTelemetryIssues === 1 ? 'source' : 'sources'} failed to load.`,
     })
   }
 

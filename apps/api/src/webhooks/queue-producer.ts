@@ -88,7 +88,9 @@ export function invalidateWebhookSubscriptionCache(): void {
   // webhook CRUD callers stay valid.
 }
 
-type WebhookRow = typeof webhooks.$inferSelect
+type WebhookRow = Pick<typeof webhooks.$inferSelect,
+  'id' | 'tenantId' | 'url' | 'events' | 'retryMaxRetries' | 'retryTimeout'
+>
 
 function toQueueMessages(
   subscriptionRows: WebhookRow[],
@@ -138,7 +140,14 @@ async function findMessagesForEvent(
 
   // One row past the ceiling is what proves the ceiling was reached.
   const subscriptions = await db
-    .select()
+    .select({
+      id: webhooks.id,
+      tenantId: webhooks.tenantId,
+      url: webhooks.url,
+      events: webhooks.events,
+      retryMaxRetries: webhooks.retryMaxRetries,
+      retryTimeout: webhooks.retryTimeout,
+    })
     .from(webhooks)
     .where(and(eq(normalizedTenantScopeSql(), eventScope), eq(webhooks.enabled, true)))
     .limit(WEBHOOK_FANOUT_CEILING + 1)

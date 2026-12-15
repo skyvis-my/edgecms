@@ -201,3 +201,25 @@ describe('eden-client access-token wiring', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
+
+it('ignores a late prefetch after sign-out without replacing the next login', async () => {
+  __resetAccessTokenCacheForTests()
+  const original = globalThis.fetch
+  let finish!: (value: Response) => void
+  const response = (token: string) => Response.json({ data: { token } })
+  try {
+    globalThis.fetch = vi.fn()
+      .mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce(response('new'))
+    const prior = ensureAccessToken(null)
+    clearAccessTokens()
+    const next = ensureAccessToken(null)
+    finish(response('old'))
+    expect(await prior).toBeNull()
+    expect(await next).toBe('new')
+    expect(getCachedAccessToken(null)).toBe('new')
+  } finally {
+    globalThis.fetch = original
+    __resetAccessTokenCacheForTests()
+  }
+})

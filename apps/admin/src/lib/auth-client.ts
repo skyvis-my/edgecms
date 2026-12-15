@@ -1,3 +1,4 @@
+import { clearQueryCache } from './query-client'
 import { twoFactorClient } from 'better-auth/client/plugins'
 import { createAuthClient } from 'better-auth/react'
 import { resolveApiBasePath } from './api-base-path'
@@ -66,11 +67,14 @@ export async function getSessionIfNeeded() {
 }
 
 export async function refreshSessionAfterLogin() {
+  clearQueryCache()
+  clearAccessTokens()
   return getSessionWithLocalCache(getSessionWithEffectiveRole, { forceRefresh: true })
 }
 
 export async function signOut() {
   const result = await authClient.signOut()
+  clearQueryCache()
   clearCachedSession()
   clearAccessTokens()
   return result

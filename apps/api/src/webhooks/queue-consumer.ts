@@ -1,4 +1,5 @@
 
+import { deliveryCacheKey, deliveryColumns, prefetchDeliveryRows, type DeliveryRow } from './delivery-state'
 import { drizzle } from 'drizzle-orm/d1'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { webhooks, webhookDeliveries } from '@/database/schema/webhooks.schema'
@@ -55,8 +56,6 @@ function clampWebhookTimeoutSeconds(value: number): number {
   return Math.min(MAX_WEBHOOK_TIMEOUT_SECONDS, Math.max(MIN_WEBHOOK_TIMEOUT_SECONDS, Math.trunc(value)))
 }
 
-type DeliveryRow = typeof webhookDeliveries.$inferSelect
-
 type DeliveryValues = {
   id: string
   webhookId: string
@@ -79,7 +78,7 @@ async function findExistingDelivery(
 ): Promise<DeliveryRow | undefined> {
   try {
     const chain = orm
-      .select()
+      .select(deliveryColumns)
       .from(webhookDeliveries)
       .where(and(eq(webhookDeliveries.eventId, eventId), eq(webhookDeliveries.webhookId, webhookId)))
       .limit(1) as unknown as {
@@ -402,10 +401,6 @@ type DeliveryPlan =
   | { outcome: 'drop' }
   | { outcome: 'deliver'; effective: WebhookQueueMessage }
 
-function deliveryCacheKey(webhookId: string, eventId: string): string {
-  return `${webhookId}:${eventId}`
-}
-
 function createWebhookLoader(
   orm: ReturnType<typeof drizzle>,
   cache: Map<string, Promise<WebhookRow | undefined>>
@@ -469,63 +464,6 @@ async function prefetchWebhookRows(
         cache.set(row.id, Promise.resolve(row))
       }
     }
-  } catch {
-  }
-}
-
-function seedFoundDeliveryRows(
-  rows: readonly DeliveryRow[],
-  cache: Map<string, Promise<DeliveryRow | undefined>>
-): Set<string> {
-  const foundKeys = new Set<string>()
-  for (const row of rows) {
-    if (row && row.webhookId && row.eventId) {
-      const key = deliveryCacheKey(row.webhookId, row.eventId)
-      cache.set(key, Promise.resolve(row))
-      foundKeys.add(key)
-    }
-  }
-  return foundKeys
-}
-
-function seedMissingDeliveryKeys(
-  messages: readonly Message<WebhookQueueMessage>[],
-  cache: Map<string, Promise<DeliveryRow | undefined>>,
-  foundKeys: ReadonlySet<string>
-): void {
-  for (const msg of messages) {
-    const eventId = msg.body.eventPayload?.id
-    const webhookId = msg.body.webhookId
-    if (eventId && webhookId) {
-      const key = deliveryCacheKey(webhookId, eventId)
-      if (!foundKeys.has(key)) {
-        cache.set(key, Promise.resolve(undefined))
-      }
-    }
-  }
-}
-
-async function prefetchDeliveryRows(
-  orm: ReturnType<typeof drizzle>,
-  messages: readonly Message<WebhookQueueMessage>[],
-  cache: Map<string, Promise<DeliveryRow | undefined>>
-): Promise<void> {
-  const uniqueEventIds = Array.from(
-    new Set(messages.map((m) => m.body.eventPayload?.id).filter(Boolean))
-  )
-  if (uniqueEventIds.length <= 1) {
-    return
-  }
-  try {
-    const chain = orm
-      .select()
-      .from(webhookDeliveries)
-      .where(inArray(webhookDeliveries.eventId, uniqueEventIds)) as unknown as {
-      all?: () => Promise<DeliveryRow[]>
-    } & PromiseLike<DeliveryRow[]>
-    const rows = typeof chain.all === 'function' ? await chain.all() : await chain
-    const foundKeys = seedFoundDeliveryRows(rows, cache)
-    seedMissingDeliveryKeys(messages, cache, foundKeys)
   } catch {
   }
 }

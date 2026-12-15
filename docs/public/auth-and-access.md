@@ -221,6 +221,10 @@ Current limits, stated plainly:
 - The membership routes accept only `owner`, `admin` and `member`, so no API route assigns a custom role to a user.
 - Role routes need the same ability as other tenant admin mutations, which includes `editor`.
 
+## Admin credentials
+
+Admin routes accept a signed-in user or a verified user access token. The MCP key belongs on the MCP endpoint only. Hosted admin and content keys are unsupported in this edition. Requests carrying those dedicated key headers on admin routes return HTTP 401 even when a user cookie is present.
+
 ## Access tokens
 
 Signed-in users can trade their session for a short-lived bearer token. The admin does this to skip D1 lookups on each request.

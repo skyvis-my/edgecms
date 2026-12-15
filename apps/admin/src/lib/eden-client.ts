@@ -1,3 +1,4 @@
+import { clearQueryCache, invalidateDashboardAfterWrite } from './query-client'
 import { treaty } from '@elysia/eden'
 import type { App } from 'edgecms-api/contract'
 import { resolveApiBasePath } from './api-base-path'
@@ -86,10 +87,13 @@ if (typeof window !== 'undefined') {
     const detail = (event as CustomEvent<{ slug: string | null }>).detail
     cachedTenantSlug = scopeTenantSlug(detail?.slug ?? null)
     clearAccessTokens()
+    clearQueryCache('workspace-switch')
   })
   window.addEventListener('storage', (event) => {
     if (event.key === ACTIVE_TENANT_STORAGE_KEY) {
       cachedTenantSlug = scopeTenantSlug(event.newValue)
+      clearAccessTokens()
+      clearQueryCache()
     }
   })
 }
@@ -307,7 +311,9 @@ async function request<T>(
 
   throwIfResponseFailed(response, payload)
 
-  return unwrapResponsePayload<T>(payload, response.status)
+  const result = unwrapResponsePayload<T>(payload, response.status)
+  if (!SAFE_METHODS.has(method)) invalidateDashboardAfterWrite(path)
+  return result
 }
 
 export const edenGet = <T>(

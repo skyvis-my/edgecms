@@ -1335,12 +1335,19 @@ describe('API in-process benchmark contract', () => {
 
     const budgetScale = resolveBenchmarkBudgetScale()
     const summaries = []
+    const { __resetRateLimitState } = await import('@/auth/rate-limit.middleware')
     for (const testCase of cases) {
       const method = testCase.request(0).method
       const medianBudgetMs = medianBudgetForMethod(method, budgetScale)
       summaries.push(
         await runBenchmarkCaseWithRetry(app, {
           ...testCase,
+          // A 50-request case exceeds the 30-request auth window. Start a
+          // fresh counter window outside timedHandle, keeping all samples.
+          request: (iteration) => {
+            if (iteration % 20 === 0) __resetRateLimitState()
+            return testCase.request(iteration)
+          },
           budgetMs: medianBudgetMs,
           p95BudgetMs: Number.POSITIVE_INFINITY,
         })

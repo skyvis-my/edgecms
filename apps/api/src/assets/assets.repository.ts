@@ -178,14 +178,22 @@ export const assetsRepository = {
     }))
   },
 
-  async findById(db: Database, id: string, tenantId?: string): Promise<AssetWithVariants | undefined> {
+  // Single scoped, non-deleted asset read without variants. Upload uses this
+  // after storage succeeds: it proves the row is still current (not
+  // concurrently deleted) while variant metadata is reused from the writes.
+  async findCurrentById(db: Database, id: string, tenantId?: string): Promise<AssetRow | undefined> {
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .select()
       .from(assets)
       .where(and(eq(assets.id, id), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .limit(1)
-    const asset = rows[0]
+    return rows[0]
+  },
+
+  async findById(db: Database, id: string, tenantId?: string): Promise<AssetWithVariants | undefined> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const asset = await assetsRepository.findCurrentById(db, id, tenantScope)
     if (!asset) return undefined
     const variants = await db
       .select()

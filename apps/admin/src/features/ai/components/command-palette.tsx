@@ -1,4 +1,4 @@
-import { useNavigate } from '@tanstack/react-router'
+import { useLocation, useNavigate, useRouteContext } from '@tanstack/react-router'
 import { SparklesIcon } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -12,7 +12,11 @@ import {
 } from '@/components/ui/command'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
 import { useDryRunCommand, useExecuteCommand } from '@/features/commands/use-execute-command'
-import { getCurrentTenantSlug } from '@/features/tenants/api'
+import { getSidebarNavGroups } from '@/components/layout/data/sidebar-data'
+import { resolveTenantSlugFromPathname } from '@/lib/tenant-route'
+import { isValidTenantSlug } from '@/lib/tenant-slug'
+import { useTenants } from '@/features/tenants/api'
+import { hasGlobalAdminAccess } from '@/lib/admin-role'
 import { useAiCommand } from '../api'
 
 type StaticCommand = {
@@ -35,19 +39,53 @@ type CommandPaletteProps = {
   enableKeyboardShortcut?: boolean
 }
 
-export function CommandPalette({
+function WorkspaceResults({ search, close }: { search: string; close: () => void }) {
+  const navigate = useNavigate()
+  const query = useTenants()
+  if (query.isLoading) return <p role='status' className='p-3 text-sm'>Loading workspaces…</p>
+  if (query.error) return <p role='status' className='p-3 text-sm'>Workspace list unavailable.</p>
+  const matches = query.data?.filter(item =>
+    isValidTenantSlug(item.slug) && (!('status' in item) || item.status === 'active') &&
+    `open ${item.name} ${item.slug}`.toLowerCase().includes(search.trim().toLowerCase())
+  )
+  if (!matches?.length) return null
+  return (
+    <CommandGroup heading='Workspaces'>
+      {matches.slice(0, 10).map(item => (
+        <CommandItem key={item.id} value={`workspace-${item.slug}`} onSelect={() => {
+          close()
+          void navigate({ to: '/tenants/$tenantSlug/collections', params: { tenantSlug: item.slug } })
+        }}>
+          <span className='min-w-0 truncate'>Open {item.name}</span>
+          <span className='ms-auto max-w-1/2 truncate text-xs text-muted-foreground'>{item.slug}</span>
+        </CommandItem>
+      ))}
+      {matches.length > 10 && (
+        <p className='p-2 text-sm text-muted-foreground'>Showing 10 of {matches.length}. Type to narrow the list.</p>
+      )}
+    </CommandGroup>
+  )
+}
+
+export function CommandPalette(props: CommandPaletteProps = {}) {
+  const { user } = useRouteContext({ from: '/_authenticated' })
+  const tenantSlug = resolveTenantSlugFromPathname(useLocation().pathname)
+  return <ScopedPalette key={JSON.stringify([user.id, tenantSlug])} {...props} tenantSlug={tenantSlug} role={user.role} />
+}
+
+function ScopedPalette({
+  tenantSlug,
+  role,
   open: openProp,
   onOpenChange,
   enableKeyboardShortcut = true,
-}: CommandPaletteProps = {}) {
+}: CommandPaletteProps & { tenantSlug: string | null; role: unknown }) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [aiResults, setAiResults] = useState<AICommandResult[]>([])
   const latestAiRequestRef = useRef(0)
   const latestSearchRef = useRef(search)
   const navigate = useNavigate()
-  const tenantSlug = getCurrentTenantSlug()
-  const tenantBasePath = tenantSlug ? `/tenants/${tenantSlug}` : '/admin/tenants'
   const { mutate: mutateAiCommand, isPending } = useAiCommand()
   const { mutateAsync: executeCommandMutation } = useExecuteCommand()
   const { mutateAsync: dryRunCommandMutation } = useDryRunCommand()
@@ -69,52 +107,39 @@ export function CommandPalette({
     latestSearchRef.current = search
   }, [search])
 
-  const staticCommands = useMemo<StaticCommand[]>(
-    () => [
-      {
-        id: 'go-collections',
-        label: 'Go to Collections',
-        keywords: ['go', 'navigate', 'collections'],
-        action: () => navigate({ to: `${tenantBasePath}/collections` }),
-      },
-      {
-        id: 'go-entries',
-        label: 'Go to Entries',
-        keywords: ['go', 'navigate', 'entries'],
-        action: () => navigate({ to: `${tenantBasePath}/collections` }),
-      },
-      {
-        id: 'go-webhooks',
-        label: 'Go to Webhooks',
-        keywords: ['go', 'navigate', 'webhooks'],
-        action: () => navigate({ to: `${tenantBasePath}/webhooks` }),
-      },
-      {
-        id: 'go-publishing',
-        label: 'Go to Publishing',
-        keywords: ['go', 'navigate', 'publishing', 'schedule'],
-        action: () => navigate({ to: `${tenantBasePath}/publishing` }),
-      },
-      {
-        id: 'go-media',
-        label: 'Go to Media',
-        keywords: ['go', 'navigate', 'media', 'gallery', 'assets'],
-        action: () => navigate({ to: `${tenantBasePath}/media` }),
-      },
-      {
-        id: 'create-collection',
-        label: 'Create Collection',
-        keywords: ['create', 'new', 'collection'],
-        action: () => navigate({ to: `${tenantBasePath}/collections/create` }),
-      },
-    ],
-    [navigate, tenantBasePath]
-  )
+  const staticCommands = useMemo<StaticCommand[]>(() => {
+    const groups = getSidebarNavGroups(tenantSlug, hasGlobalAdminAccess(role))
+    const commands: StaticCommand[] = [{
+      id: 'dashboard', label: 'Go to Dashboard', keywords: ['home', 'workspaces'],
+      action: () => navigate({ to: '/' }),
+    }]
+    for (const group of groups) {
+      for (const item of group.items) {
+        for (const { title, url } of item.items ?? [item]) {
+          if (!url || url === '/') continue
+          const to = tenantSlug ? `/tenants/${tenantSlug}${url}` : url
+          const label = url === '/collections' ? 'Collections' : url === '/publishing' ? 'Publishing' : title
+          const keywords = ['go', 'navigate', title, url]
+          if (url === '/collections') keywords.push('entries', 'content')
+          if (url === '/publishing') keywords.push('schedule')
+          if (url === '/media') keywords.push('gallery', 'assets')
+          commands.push({ id: url, label: `Go to ${label}`, keywords, action: () => navigate({ to }) })
+        }
+      }
+    }
+    if (tenantSlug) {
+      commands.push({
+        id: 'create-collection', label: 'Create Collection', keywords: ['new', 'collection'],
+        action: () => navigate({ to: '/tenants/$tenantSlug/collections/create', params: { tenantSlug } }),
+      })
+    }
+    return commands
+  }, [navigate, tenantSlug, role])
 
   const filteredStaticCommands = useMemo(() => {
     if (!search) return staticCommands
 
-    const searchLower = search.toLowerCase()
+    const searchLower = search.trim().toLowerCase()
     return staticCommands.filter(
       (cmd) =>
         cmd.label.toLowerCase().includes(searchLower) ||
@@ -123,7 +148,7 @@ export function CommandPalette({
   }, [search, staticCommands])
 
   useEffect(() => {
-    if (!search || filteredStaticCommands.length > 0) {
+    if (!open || !tenantSlug || !search.trim() || filteredStaticCommands.length > 0) {
       latestAiRequestRef.current += 1
       setAiResults((prev) => (prev.length === 0 ? prev : []))
       return
@@ -170,7 +195,7 @@ export function CommandPalette({
     }, 500)
 
     return () => clearTimeout(timer)
-  }, [search, filteredStaticCommands.length, mutateAiCommand])
+  }, [open, tenantSlug, search, filteredStaticCommands.length, mutateAiCommand])
 
   const executeCommand = useCallback(
     async (command: StaticCommand | AICommandResult) => {
@@ -231,7 +256,7 @@ export function CommandPalette({
   }, [setOpen])
 
   return (
-    <CommandDialog open={open} onOpenChange={handleOpenChange}>
+    <CommandDialog shouldFilter={false} open={open} onOpenChange={handleOpenChange}>
       <CommandInput
         placeholder='Type a command or search...'
         value={search}
@@ -271,6 +296,9 @@ export function CommandPalette({
               </CommandItem>
             ))}
           </CommandGroup>
+        )}
+        {open && !tenantSlug && hasGlobalAdminAccess(role) && (
+          <WorkspaceResults search={search} close={() => setOpen(false)} />
         )}
       </CommandList>
     </CommandDialog>

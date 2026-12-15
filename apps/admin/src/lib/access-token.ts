@@ -75,6 +75,8 @@ export function ensureAccessToken(
   const pending = inflight.get(key)
   if (pending) return pending
   const run = mintAccessToken(tenantSlug).then((entry) => {
+    // A switch or logout may have retired this mint while it was pending.
+    if (inflight.get(key) !== run) return null
     inflight.delete(key)
     if (!entry) {
       if (options?.force) tokenCache.delete(key)
@@ -98,7 +100,9 @@ export function refreshAccessTokenIfExpiring(tenantSlug: string | null): void {
 export function clearAccessTokens(tenantSlug?: string | null): void {
   if (tenantSlug === undefined) {
     tokenCache.clear()
+    inflight.clear()
     return
   }
+  inflight.delete(keyFor(tenantSlug))
   tokenCache.delete(keyFor(tenantSlug))
 }
