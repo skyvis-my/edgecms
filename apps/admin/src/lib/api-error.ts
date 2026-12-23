@@ -3,12 +3,16 @@ export type ApiClientErrorInput = {
   code?: string
   message: string
   body?: unknown
+  idempotencyKey?: string
 }
 
 export class ApiClientError extends Error {
   public readonly status?: number
   public readonly code?: string
   public readonly body?: unknown
+  // R34 P2-4: first-attempt idempotency key minted by eden-client; the
+  // offline hook persists it on the queued payload for replay dedup.
+  public idempotencyKey?: string
 
   constructor(input: ApiClientErrorInput) {
     super(input.message)
@@ -16,6 +20,7 @@ export class ApiClientError extends Error {
     this.status = input.status
     this.code = input.code
     this.body = input.body
+    this.idempotencyKey = input.idempotencyKey
   }
 }
 

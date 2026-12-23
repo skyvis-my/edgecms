@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useWatch, type Control } from 'react-hook-form'
 import type { FieldDefinition } from '@/features/collections/api/collections-api'
 import { slugify } from '@/lib/slugify'
@@ -26,8 +26,9 @@ export function useEntrySlugSeed(args: {
     name: firstTextFieldName ? (`data.${firstTextFieldName}` as const) : ('data' as const),
   })
 
+  const generated = useRef('')
   useEffect(() => {
-    if (mode !== 'create' || currentSlug?.trim()) return
+    if (mode !== 'create' || (currentSlug ?? '') !== generated.current) return
 
     const seed = resolveSlugSeed({
       titleCandidate,
@@ -35,9 +36,8 @@ export function useEntrySlugSeed(args: {
       firstTextFieldValue,
       defaultLocale,
     })
-    if (seed === undefined) return
-
-    setSlug(slugify(seed))
+    generated.current = slugify(seed ?? '')
+    if (generated.current !== currentSlug) setSlug(generated.current)
   }, [
     mode,
     currentSlug,

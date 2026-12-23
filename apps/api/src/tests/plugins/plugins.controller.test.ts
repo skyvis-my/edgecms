@@ -4,8 +4,33 @@ import { Elysia } from 'elysia'
 vi.mock('cloudflare:workers', () => ({
   env: {},
 }))
+let mockDerivedRole = 'superadmin'
+let mockFreshRole: string | undefined = 'superadmin'
+vi.mock('@/users/users.repository', () => ({
+  usersRepository: {
+    // R16 P2: claimed SAs are fresh-verified; fixture root really is SA in D1.
+    findRoleById: vi.fn(async () => mockFreshRole),
+  },
+}))
+
+// R16 P2: derive an instance-owner principal — the toggle route now sits
+// behind the MAIN-parity instanceOwnerRoute guard (was anonymous).
 vi.mock('@/auth/auth.middleware', () => ({
-  betterAuthPlugin: new Elysia(),
+  betterAuthPlugin: new Elysia({ name: 'better-auth' }).macro({
+    auth: {
+      async derive() {
+        return {
+          user: {
+            id: 'root-1',
+            name: 'Root Admin',
+            email: 'root@example.com',
+            role: mockDerivedRole,
+          },
+          session: { id: 'session-root-1', userId: 'root-1', role: mockDerivedRole },
+        }
+      },
+    },
+  }),
 }))
 
 await import(`../../plugins/plugin-registry?_t=${Date.now()}`)
@@ -13,6 +38,32 @@ await import(`../../plugins/plugin-registry?_t=${Date.now()}`)
 describe('pluginsController', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockDerivedRole = 'superadmin'
+    mockFreshRole = 'superadmin'
+  })
+
+  it('denies the plugin list to viewer and plain-user accounts (R39 P2-32)', async () => {
+    const { pluginsController } = await import(
+      `../../plugins/plugins.controller?bypass=${Date.now()}`
+    )
+    const app = new Elysia().use(pluginsController)
+    for (const role of ['viewer', 'user']) {
+      mockDerivedRole = role
+      mockFreshRole = role
+      const response = await app.handle(new Request('http://localhost/api/admin/plugins'))
+      expect(response.status).toBe(403)
+    }
+  })
+
+  it('denies a claimed editor whose fresh role demoted (R39 P2-32)', async () => {
+    mockDerivedRole = 'editor'
+    mockFreshRole = 'user'
+    const { pluginsController } = await import(
+      `../../plugins/plugins.controller?bypass=${Date.now()}`
+    )
+    const app = new Elysia().use(pluginsController)
+    const response = await app.handle(new Request('http://localhost/api/admin/plugins'))
+    expect(response.status).toBe(403)
   })
 
   it('returns loaded plugin manifests for admin UI', async () => {

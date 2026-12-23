@@ -3,6 +3,7 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import type { AiImportBatch, AiImportSource, AiSuggestion, AiSuggestionSet } from '../../ai/imports.repository'
 import { aiImportService, buildCommandPayloads } from '../../ai/imports.service'
+import { computeCommandsHash } from '../../ai/preview-receipt.service'
 
 const mockCollectionsRepo = {
   findBySlug: vi.fn(),
@@ -207,6 +208,16 @@ describe('aiImportService', () => {
       ).rejects.toThrow('Import batch was not found')
     })
 
+    // R14 P1-5 (MAIN parity): the 100-row analysis window is provably
+    // complete only if inbound writes stop at the same ceiling.
+    it('refuses sources beyond the per-batch cap', async () => {
+      mockAiImportsRepo.findBatch.mockResolvedValue({ id: 'b1', sourceCount: 100 } as AiImportBatch)
+
+      await expect(
+        aiImportService.addSource(mockDb, mockEnv, 'b1', { kind: 'text', text: 'one too many' })
+      ).rejects.toThrow('Import batch supports at most 100 sources (100 already added)')
+    })
+
     it('creates text source and validates content length', async () => {
       mockAiImportsRepo.findBatch.mockResolvedValue({ id: 'b1' } as AiImportBatch)
       mockAiImportsRepo.createSource.mockImplementation(async (_db, src) => src)
@@ -296,6 +307,22 @@ describe('aiImportService', () => {
     it('throws if batch not found', async () => {
       mockAiImportsRepo.findBatch.mockResolvedValue(undefined)
       await expect(aiImportService.analyze(mockDb, 'b1')).rejects.toThrow('Import batch was not found')
+    })
+
+    // R14 P1-5 (MAIN parity): a batch that outgrew the 100-row read
+    // window must never be certified as a complete analysis.
+    it('refuses analysis when sources exceed the read window', async () => {
+      mockAiImportsRepo.findBatch.mockResolvedValue({
+        id: 'b1',
+        intent: 'test',
+        sourceCount: 101,
+      } as AiImportBatch)
+      mockAiImportsRepo.listSources.mockResolvedValue(
+        Array.from({ length: 100 }, () => ({ extractionStatus: 'ready' })) as AiImportSource[]
+      )
+      await expect(aiImportService.analyze(mockDb, 'b1')).rejects.toThrow(
+        'fit the 100-row analysis window'
+      )
     })
 
     it('throws if no sources are ready', async () => {
@@ -458,22 +485,21 @@ describe('aiImportService', () => {
         aiImportService.applySuggestionSet(mockDb, mockKv, 's1', 'hash-1', 'user-1')
       ).rejects.toThrow('Suggestion set was not found')
 
-      const cmd = {
-        type: 'updateEntry' as const,
-        payload: { entryId: 'e1', data: { title: 'T' } },
+      // Apply re-projects the CURRENT accepted rows and compares the
+      // canonical plan hash — the hash must come from the projected plan,
+      // not from a hand-built stored payload.
+      mockAiImportsRepo.listSuggestions.mockResolvedValue({ rows: [baseSuggestion], total: 1 })
+      const projected = buildCommandPayloads([baseSuggestion]).map((command) => ({
+        ...command,
         actor: { userId: 'user-1', source: 'ai' as const },
-        dryRun: true,
-        timestamp: '2026-01-01',
-      }
-      const bytes = new TextEncoder().encode(JSON.stringify([cmd]))
-      const digest = await crypto.subtle.digest('SHA-256', bytes)
-      const correctHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+      }))
+      const correctHash = await computeCommandsHash(projected)
 
       mockAiImportsRepo.findSuggestionSet.mockResolvedValue({
         id: 's1',
         batchId: 'b1',
+        status: 'dry_run_ready',
         dryRunHash: correctHash,
-        dryRunPayloadJson: [cmd],
       } as AiSuggestionSet)
 
       await expect(
@@ -490,22 +516,21 @@ describe('aiImportService', () => {
     })
 
     it('applySuggestionSet handles failed command execution', async () => {
-      const cmd = {
-        type: 'updateEntry' as const,
-        payload: { entryId: 'e1', data: { title: 'T' } },
+      // Apply re-projects the CURRENT accepted rows and compares the
+      // canonical plan hash — the hash must come from the projected plan,
+      // not from a hand-built stored payload.
+      mockAiImportsRepo.listSuggestions.mockResolvedValue({ rows: [baseSuggestion], total: 1 })
+      const projected = buildCommandPayloads([baseSuggestion]).map((command) => ({
+        ...command,
         actor: { userId: 'user-1', source: 'ai' as const },
-        dryRun: true,
-        timestamp: '2026-01-01',
-      }
-      const bytes = new TextEncoder().encode(JSON.stringify([cmd]))
-      const digest = await crypto.subtle.digest('SHA-256', bytes)
-      const correctHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+      }))
+      const correctHash = await computeCommandsHash(projected)
 
       mockAiImportsRepo.findSuggestionSet.mockResolvedValue({
         id: 's1',
         batchId: 'b1',
+        status: 'dry_run_ready',
         dryRunHash: correctHash,
-        dryRunPayloadJson: [cmd],
       } as AiSuggestionSet)
       mockExecuteCommand.mockResolvedValue({ commandId: 'cmd-err', status: 'failed' })
 

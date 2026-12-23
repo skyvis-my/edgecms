@@ -80,9 +80,24 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ token: 'mock-signed-hmac-token-123' }),
+    // Shared eden client reads text() envelopes ({success,data}).
+    // R6 P1#6: minting is fail-closed on the tenant's declared preview
+    // origins (GET /admin/tenants/<slug>), so route that read to a
+    // localhost:3000 config matching the pane's default target URL.
+    globalThis.fetch = vi.fn(async (url: unknown) => {
+      const href = String(url)
+      const payload = href.includes('/admin/tenants/')
+        ? {
+            success: true,
+            data: { targetUrl: 'http://localhost:3000/preview', corsOrigin: 'http://localhost:3000' },
+          }
+        : { success: true, data: { token: 'mock-signed-hmac-token-123' } }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(payload),
+        json: async () => payload,
+      }
     }) as unknown as typeof globalThis.fetch
   })
 
@@ -101,7 +116,7 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
     renderForm()
     const toggleBtn = screen.getByTestId('live-preview-toggle')
     expect(toggleBtn).toBeDefined()
-    expect(toggleBtn.textContent).toContain('Live Preview')
+    expect(toggleBtn.textContent).toContain('Preview')
     expect(screen.queryByTestId('live-preview-pane')).toBeNull()
   })
 
@@ -115,7 +130,7 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
 
     await waitFor(() => {
       expect(globalThis.fetch).toHaveBeenCalledWith(
-        '/api/tenants/acme-test/public/preview-token',
+        expect.stringContaining('/tenants/acme-test/public/preview-token'),
         expect.objectContaining({ method: 'POST' })
       )
       expect(screen.getByText('Token Signed')).toBeDefined()

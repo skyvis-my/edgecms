@@ -1,45 +1,73 @@
+import { entryLabel, entrySearchText, titleFieldFor, toDisplayString } from '@edgecms/schemas/editor'
+import { Link } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import {
-  createRelativeTimeColumn,
-  createSelectColumn,
-  createSlugColumn,
-  DataTableColumnHeader,
-  stickyColumnMeta,
-} from '@/components/data-table'
+import { createSelectColumn, DataTableColumnHeader } from '@/components/data-table'
 import { LongText } from '@/components/long-text'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
-import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
-import { cn } from '@/lib/utils'
 import { StatusBadge } from '@/features/scheduling/components/status-badge'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import type { Entry } from '../api/entries-api'
 import { EntriesRowActions } from './entries-row-actions'
 
+export function getEntriesColumns(
+  collection: CollectionDefinition,
+  tenantSlug: string,
+  mobile = false,
+): ColumnDef<Entry>[] {
+  const entryPath = (entry: Entry) =>
+    '/tenants/' + tenantSlug + '/collections/' + (collection.slug || entry.collectionId) + '/entries/' + entry.slug
 
-
-function toDisplayString(value: unknown): string {
-  if (value == null) return ''
-  if (Array.isArray(value)) return value.map(toDisplayString).filter(Boolean).join(', ')
-  if (typeof value === 'object') {
-    return Object.values(value as Record<string, unknown>)
-      .map(toDisplayString)
-      .filter(Boolean)
-      .join(' ')
-  }
-  return String(value)
-}
-
-export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<Entry>[] {
   const collectionFields = collection.fields ?? []
-  const baseColumns: ColumnDef<Entry>[] = [createSelectColumn<Entry>()]
+  const primaryField = titleFieldFor(collectionFields) ?? collectionFields[0]
+  const secondaryFields = collectionFields.filter(field => field !== primaryField)
 
-  const fieldsToShow = collectionFields.slice(0, 3)
+  const titleLabel = (entry: Entry) => entryLabel(entry, primaryField)
 
-  const fieldColumns: ColumnDef<Entry>[] = fieldsToShow.map((field, index) => ({
-    id: field.name,
-    accessorFn: (row) => toDisplayString(row.data[field.name]),
+  const baseColumns = [createSelectColumn<Entry>()]
+
+  const titleColumn: ColumnDef<Entry> = {
+    id: 'title',
+    sortingFn: (a, b) => titleLabel(a.original).localeCompare(titleLabel(b.original)),
+    accessorFn: (row) => entrySearchText(row, collectionFields),
+    header: ({ column }) => (
+      <DataTableColumnHeader column={column} title={primaryField?.name === 'title' ? 'Title' : primaryField?.name ?? 'Entry'} />
+    ),
+    cell: ({ row }) => {
+      const entry = row.original
+      const label = titleLabel(entry)
+      return (
+        <div className='relative flex min-w-0 flex-col gap-1'>
+          <Link
+            to={entryPath(entry)}
+            viewTransition={false}
+            title={label}
+            className='block truncate rounded-sm ps-3 max-md:after:absolute max-md:after:inset-0 max-md:line-clamp-2 max-md:ps-0 max-md:whitespace-normal max-md:wrap-anywhere max-md:text-base max-md:leading-5 font-medium text-foreground underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-ring'
+          >
+            {label}
+          </Link>
+          {mobile && (
+            <StatusBadge
+              status={entry.status}
+              scheduledDate={entry.publishAt}
+              unpublishDate={entry.unpublishAt}
+              className='flex-row flex-wrap items-center gap-x-2 whitespace-normal [&_[data-slot=badge]]:border-0 [&_[data-slot=badge]]:p-0'
+            />
+          )}
+        </div>
+      )
+    },
+    meta: {
+      className: 'w-full max-w-0 ps-0.5 max-md:[&_button]:px-0',
+    },
+    enableHiding: false,
+  }
+
+  const fieldColumns: ColumnDef<Entry>[] = secondaryFields.slice(0, 2).map((field) => ({
+    id: ['title', 'select', 'status', 'updatedAt', 'actions'].includes(field.name) ? 'field-' + field.name : field.name,
+    accessorFn: (row) => toDisplayString(row.data?.[field.name]),
     header: ({ column }) => <DataTableColumnHeader column={column} title={field.name} />,
     cell: ({ row }) => {
-      const value = row.original.data[field.name]
+      const value = row.original.data?.[field.name]
       let displayValue = ''
       let isoTitle: string | undefined
 
@@ -64,55 +92,13 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
 
       return (
         <span title={isoTitle}>
-          <LongText className={cn('max-w-36', index === 0 ? 'ps-3 font-medium' : '')}>
-            {displayValue}
-          </LongText>
+          <LongText className='max-w-36'>{displayValue}</LongText>
         </span>
       )
     },
-    meta: index === 0 ? stickyColumnMeta : undefined,
-    enableHiding: index !== 0,
   }))
 
   const metaColumns: ColumnDef<Entry>[] = [
-    {
-      id: 'details',
-      accessorFn: (row) => {
-        const detailsPreview = fieldsToShow
-          .map((field) => toDisplayString(row.data[field.name]))
-          .filter(Boolean)
-          .join(' ')
-        return `${row.slug} ${row.status} ${detailsPreview}`
-      },
-      header: ({ column }) => <DataTableColumnHeader column={column} title='Entry' />,
-      cell: ({ row }) => {
-        const entry = row.original
-        const detailsPreview = fieldsToShow
-          .map((field) => {
-            const value = toDisplayString(entry.data[field.name]).trim()
-            return value ? `${field.name}: ${value}` : ''
-          })
-          .filter(Boolean)
-          .join(' • ')
-
-        return (
-          <div className='min-w-72 space-y-1 py-1'>
-            <div className='font-medium'>{entry.slug}</div>
-            <div className='flex flex-wrap items-center gap-2 text-xs text-muted-foreground'>
-              <span>Version {entry.version}</span>
-              <span title={toBrowserDateTime(entry.updatedAt) ?? undefined}>
-                Updated {toRelativeTime(entry.updatedAt)}
-              </span>
-            </div>
-            {detailsPreview ? (
-              <p className='line-clamp-2 text-xs text-muted-foreground'>{detailsPreview}</p>
-            ) : null}
-          </div>
-        )
-      },
-      enableSorting: false,
-    },
-    createSlugColumn<Entry>(),
     {
       accessorKey: 'status',
       header: ({ column }) => <DataTableColumnHeader column={column} title='Status' />,
@@ -127,14 +113,33 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
         )
       },
       enableSorting: false,
+      meta: {
+        className: 'min-w-24 lg:min-w-40',
+      },
     },
-    createRelativeTimeColumn<Entry>('updatedAt', 'Updated'),
     {
-      id: 'actions',
-      cell: EntriesRowActions,
-      enableHiding: false,
+      accessorKey: 'updatedAt',
+      header: ({ column }) => <DataTableColumnHeader column={column} title='Updated' />,
+      cell: ({ row }) => {
+        const updatedAt = row.getValue('updatedAt') as string
+        return (
+          <div className='ps-3 text-nowrap' title={toBrowserDateTime(updatedAt) ?? undefined}>
+            {toRelativeTime(updatedAt)}
+          </div>
+        )
+      },
+      meta: {
+        className: 'min-w-28 text-muted-foreground lg:min-w-44',
+      },
     },
   ]
 
-  return [...baseColumns, ...fieldColumns, ...metaColumns]
+  const actionsColumns: ColumnDef<Entry>[] = [{
+    id: 'actions',
+    cell: ({ row }) => <EntriesRowActions row={row} editEntryPath={entryPath(row.original)} />,
+    enableHiding: false,
+    meta: { className: 'sticky end-0 z-10 w-12 bg-background max-md:px-0' },
+  }]
+
+  return [...baseColumns, titleColumn, ...fieldColumns, ...metaColumns, ...actionsColumns]
 }

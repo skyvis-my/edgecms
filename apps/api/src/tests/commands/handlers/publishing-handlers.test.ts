@@ -90,7 +90,10 @@ describe('publishing-handlers', () => {
       expect(result.auditEntries).toHaveLength(1)
       expect(result.auditEntries?.[0].action).toBe('publish')
       expect(result.auditEntries?.[0].entityType).toBe('entry')
-      expect(result.auditEntries?.[0].changes).toEqual({ status: 'published' })
+      // R5 P2 #41: audit changes now carry the full updated row (sync pull upsert).
+      expect(result.auditEntries?.[0].changes).toEqual(
+        expect.objectContaining({ id: 'e1', status: 'published' })
+      )
     })
 
     it('returns error when entry not found', async () => {
@@ -145,7 +148,10 @@ describe('publishing-handlers', () => {
 
       expect(result.auditEntries).toHaveLength(1)
       expect(result.auditEntries?.[0].action).toBe('unpublish')
-      expect(result.auditEntries?.[0].changes).toEqual({ status: 'draft' })
+      // R5 P2 #41: audit changes now carry the full updated row (sync pull upsert).
+      expect(result.auditEntries?.[0].changes).toEqual(
+        expect.objectContaining({ id: 'e1', status: 'draft' })
+      )
     })
 
     it('returns error when entry not found', async () => {

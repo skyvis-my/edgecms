@@ -145,7 +145,9 @@ describe('D1 Session Bookmark Propagation & Dual-Indexed Cache Tags', () => {
 
       expect(tag).toContain('t:tenant-456:c:c123')
       expect(tag).toContain('t:tenant-456:c:articles')
-      expect(tag).toContain('collection:articles')
+      // R14 P1-20: unscoped slug tag dropped (cross-tenant eviction).
+      expect(tag).not.toContain('collection:articles')
+      expect(tag).toContain('collection:c123')
       expect(tag).toContain('locale:en')
     })
 
@@ -166,12 +168,12 @@ describe('D1 Session Bookmark Propagation & Dual-Indexed Cache Tags', () => {
       const tag = buildPublicCacheTag({ id: 'c123', slug: 'articles' }, 'en')
 
       expect(tag).not.toContain('t:')
-      expect(tag).toBe('collection:articles,locale:en')
+      expect(tag).toBe('collection:c123,locale:en')
     })
   })
 
   describe('Dual-Indexed Purge Tag Construction on Mutations', () => {
-    it('extracts both collection ID and collection slug tags for tenant mutations', async () => {
+    it('extracts collection ID and tenant-scoped slug tags (no unscoped slug) for tenant mutations', async () => {
       const fakeDb = {
         select: vi.fn(),
       } as unknown as Database
@@ -186,7 +188,7 @@ describe('D1 Session Bookmark Propagation & Dual-Indexed Cache Tags', () => {
       expect(tags).toContain('t:tenant-x:c:c1')
       expect(tags).toContain('t:tenant-x:c:posts')
       expect(tags).toContain('collection:c1')
-      expect(tags).toContain('collection:posts')
+      expect(tags).not.toContain('collection:posts')
       expect(tags).toContain('entry:e100')
     })
 
@@ -205,7 +207,7 @@ describe('D1 Session Bookmark Propagation & Dual-Indexed Cache Tags', () => {
       expect(tags).toContain('t:tenant-y:c:c1')
       expect(tags).toContain('t:tenant-y:c:products')
       expect(tags).toContain('collection:c1')
-      expect(tags).toContain('collection:products')
+      expect(tags).not.toContain('collection:products')
       expect(tags).toContain('entry:p1')
       expect(tags).toContain('entry:p2')
     })
@@ -225,7 +227,7 @@ describe('D1 Session Bookmark Propagation & Dual-Indexed Cache Tags', () => {
       expect(tags).toContain('t:tenant-z:c:c1')
       expect(tags).toContain('t:tenant-z:c:site-config')
       expect(tags).toContain('collection:c1')
-      expect(tags).toContain('collection:site-config')
+      expect(tags).not.toContain('collection:site-config')
     })
   })
 })

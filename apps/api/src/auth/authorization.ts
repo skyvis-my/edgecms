@@ -59,6 +59,8 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const ADMIN_MUTATION_PREFIXES = ['/api/admin/', '/api/tenants/']
 const TENANT_ADMIN_PATH = /^\/api\/tenants\/[^/]+\/api\/admin(?:\/|$)/
 
+const PUBLIC_GRAPHQL_PATH = /^\/api(?:\/tenants\/[^/]+\/api)?\/graphql\/?$/
+
 function isTenantScopedPath(pathname: string): boolean {
   return pathname.startsWith('/api/tenants/')
 }
@@ -73,7 +75,7 @@ function isTenantAdminPath(pathname: string): boolean {
 
 function isAdminMutationPath(pathname: string, method: string): boolean {
   if (SAFE_METHODS.has(method)) return false
-  if (pathname.includes('/graphql')) return false
+  if (PUBLIC_GRAPHQL_PATH.test(pathname)) return false
   return ADMIN_MUTATION_PREFIXES.some((prefix) => pathname.startsWith(prefix))
 }
 
@@ -97,6 +99,24 @@ function isRolesMutationPath(pathname: string, method: string): boolean {
   return (
     pathname.startsWith('/api/admin/roles') ||
     /^\/api\/tenants\/[^/]+\/api\/admin\/roles(?:\/|$)/.test(pathname)
+  )
+}
+
+// R41 PE-48: safe-method reads of roles/webhooks were falling through
+// to the generic TenantAdminApi read (any member could enumerate).
+function isRolesReadPath(pathname: string, method: string): boolean {
+  if (!SAFE_METHODS.has(method)) return false
+  return (
+    pathname.startsWith('/api/admin/roles') ||
+    /^\/api\/tenants\/[^/]+\/api\/admin\/roles(?:\/|$)/.test(pathname)
+  )
+}
+
+function isWebhooksReadPath(pathname: string, method: string): boolean {
+  if (!SAFE_METHODS.has(method)) return false
+  return (
+    pathname.startsWith('/api/admin/webhooks') ||
+    /^\/api\/tenants\/[^/]+\/api\/admin\/webhooks(?:\/|$)/.test(pathname)
   )
 }
 
@@ -190,6 +210,16 @@ const AUTHORIZATION_RULES: readonly AuthorizationRule[] = [
       ),
   },
   {
+    matches: isRolesReadPath,
+    requirement: (pathname) =>
+      tenantScopedRequirement(pathname, 'read', 'TenantAdminRoles', 'GlobalAdminRoles'),
+  },
+  {
+    matches: isWebhooksReadPath,
+    requirement: (pathname) =>
+      tenantScopedRequirement(pathname, 'read', 'TenantAdminWebhooks', 'GlobalAdminWebhooks'),
+  },
+  {
     matches: isRolesMutationPath,
     requirement: (pathname) =>
       tenantScopedRequirement(pathname, 'manage', 'TenantAdminRoles', 'GlobalAdminRoles'),
@@ -257,6 +287,9 @@ function globalRoleGrants(actorRole?: ActorRole): readonly AbilityGrant[] {
     return [
       ['mutate', 'GlobalAdminApi'],
       ['read', 'GlobalAdminApi'],
+      // R41 PE-48: editor read access to roles/webhooks surfaces (global mount).
+      ['read', 'GlobalAdminRoles'],
+      ['read', 'GlobalAdminWebhooks'],
     ]
   }
 
@@ -280,6 +313,9 @@ function tenantRoleGrants(tenantRole?: TenantActorRole): readonly AbilityGrant[]
     return [
       ['mutate', 'TenantAdminApi'],
       ['read', 'TenantAdminApi'],
+      // R41 PE-48: editors read roles/webhooks config; members do not.
+      ['read', 'TenantAdminRoles'],
+      ['read', 'TenantAdminWebhooks'],
     ]
   }
 
@@ -419,6 +455,34 @@ const DB_ACTION_MAP: ReadonlyMap<string, AuthorizationAction> = new Map<string, 
 
 function mapDbActionToAuthorizationAction(dbAction: string): AuthorizationAction | null {
   return DB_ACTION_MAP.get(dbAction) ?? null
+}
+
+/**
+ * R11 P1-11 (MAIN parity): subjects a tenant may STORE on a custom role.
+ * Derived from the gate's own mapper: anything the gate asserts for role
+ * identity (the TenantAdmin and GlobalAdmin subjects) or cannot map is refused at write
+ * time, so a stored row can never silently widen into a gate grant.
+ */
+const GATE_ASSERTED_AUTHORIZATION_SUBJECTS: ReadonlySet<string> = new Set([
+  'TenantAdminApi',
+  'GlobalAdminApi',
+  'TenantAdminRoles',
+  'GlobalAdminRoles',
+  'TenantAdminWebhooks',
+  'GlobalAdminWebhooks',
+  'TenantAdminAssetsHardDelete',
+  'GlobalAdminAssetsHardDelete',
+])
+
+export function isTenantAssignableDbSubject(dbSubject: string): boolean {
+  if (dbSubject === 'all' || dbSubject === '*') return false
+  const mapped = mapDbSubjectToAuthorizationSubject(dbSubject)
+  if (!mapped) return false
+  return !GATE_ASSERTED_AUTHORIZATION_SUBJECTS.has(mapped)
+}
+
+export function isTenantAssignableDbAction(dbAction: string): boolean {
+  return mapDbActionToAuthorizationAction(dbAction) !== null
 }
 
 export function defineAbilityForPrincipal(principal: AuthorizationPrincipal): AuthorizationAbility {

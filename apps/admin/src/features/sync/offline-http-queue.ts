@@ -7,6 +7,7 @@ export interface HttpMutationPayload {
   method: string
   path: string
   body?: unknown
+  idempotencyKey?: string
 }
 
 export type ReplayErrorClassification = 'retryable' | 'conflict'

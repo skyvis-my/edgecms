@@ -7,6 +7,12 @@ COPY apps/api/package.json apps/api/
 COPY apps/admin/package.json apps/admin/
 COPY packages/schemas/package.json packages/schemas/
 COPY packages/client/package.json packages/client/
+# R43 PE-205: client postinstall (scripts/build.mjs) bundles src/ via the
+# repo-root build lib and runs tsc — the deps stage must carry its inputs.
+COPY packages/client/src packages/client/src
+COPY packages/client/scripts packages/client/scripts
+COPY packages/client/tsconfig.json packages/client/tsconfig.json
+COPY scripts/build-package-lib.mjs scripts/build-package-lib.mjs
 COPY packages/plugin-sdk/package.json packages/plugin-sdk/
 COPY packages/runtime/package.json packages/runtime/
 COPY packages/create-app/package.json packages/create-app/

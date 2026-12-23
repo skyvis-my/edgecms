@@ -1,4 +1,5 @@
-import { entriesRepository } from '@/entries/entries.repository'
+import { entriesRepository, ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
+import { entryDataExceedsLimit } from '@/entries/entries.service'
 import { deepEqualJson } from '@/shared/utils/deep-equal'
 import type { EntryRow } from '@/entries/entries.repository'
 import type { CommandContext } from './engine'
@@ -133,6 +134,13 @@ async function computeUpdateEntryDiff(
         })
       }
     }
+    // R31 P2 (Cmd-F3): execution replaces data wholesale, so keys absent
+    // from the proposal are dropped — the preview must show removals.
+    for (const [fieldName, oldValue] of Object.entries(existing.data)) {
+      if (!(fieldName in data)) {
+        diffs.push({ field: fieldName, before: oldValue, after: undefined, action: 'remove' })
+      }
+    }
   }
 
   return diffs
@@ -187,6 +195,24 @@ async function computeDeleteEntryDiff(
   })
 }
 
+/**
+ * R12 P1-1 (MAIN parity): a dry-run never reaches the handlers, so the
+ * 100-id batch cap must be applied here before any reads.
+ */
+function diffBoundsError(
+  payload: Record<string, unknown>
+): (Error & { code: string }) | null {
+  const entryIds = payload.entryIds
+  // R28 P3 (A39): handlers dedupe-then-cap; preview must agree (101 raw /
+  // 100 unique failed dry-run while admin execution succeeded).
+  if (!Array.isArray(entryIds) || new Set(entryIds).size <= ENTRY_BATCH_MAX_IDS) return null
+  const error = new Error(`entryIds exceeds maximum of ${ENTRY_BATCH_MAX_IDS}`) as Error & {
+    code: string
+  }
+  error.code = 'BAD_REQUEST'
+  return error
+}
+
 async function computeBulkUpdateDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>
@@ -194,6 +220,29 @@ async function computeBulkUpdateDiff(
   const { entryIds, updates } = payload as {
     entryIds: string[]
     updates: { status?: string; data?: Record<string, unknown> }
+  }
+
+  const boundError = diffBoundsError(payload)
+  if (boundError) throw boundError
+
+  // R31 P2 (Cmd-F1): mirror MAIN dry-run validation — bogus status or
+  // oversize data must fail the preview, not mint an unrunnable receipt.
+  if (
+    updates.status !== undefined &&
+    !['draft', 'scheduled', 'published', 'archived'].includes(updates.status)
+  ) {
+    const error = new Error(`Invalid status for bulkUpdate: ${updates.status}`) as Error & {
+      code: string
+    }
+    error.code = 'BAD_REQUEST'
+    throw error
+  }
+  if (updates.data !== undefined && entryDataExceedsLimit(updates.data)) {
+    const error = new Error('Entry data exceeds size limit (1 MiB)') as Error & {
+      code: string
+    }
+    error.code = 'BAD_REQUEST'
+    throw error
   }
 
   const allDiffs: DiffEntry[] = []

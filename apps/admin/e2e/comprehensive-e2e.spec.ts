@@ -340,35 +340,24 @@ test('e2e: lists entries for a collection', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
   await page.waitForLoadState('domcontentloaded')
 
-  await expect(page.getByText('hello-world').first()).toBeVisible({ timeout: 15000 })
-  await expect(page.getByText('second-post').first()).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Hello World' })).toBeVisible({ timeout: 15000 })
+  await expect(page.getByRole('link', { name: 'Second Post' })).toBeVisible()
 })
 
 test('e2e: create entry flow navigates to form', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
   await page.waitForLoadState('domcontentloaded')
 
-  const heading = page.getByRole('heading', { name: 'Posts' })
-  if (await heading.isVisible({ timeout: 10000 }).catch(() => false)) {
-    const createLink = page.getByRole('link', { name: 'Create new entry' })
-    if (await createLink.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await createLink.click()
-      await page.waitForLoadState('domcontentloaded')
-      await expect(page.locator('body')).toBeVisible()
-    }
-  }
+  await page.getByRole('link', { name: 'New entry' }).click()
+  await expect(page.getByRole('textbox', { name: /^title/i })).toBeVisible()
 })
 
 test('e2e: entry detail page loads', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
   await page.waitForLoadState('domcontentloaded')
 
-  const entryLink = page.getByText('hello-world')
-  if (await entryLink.isVisible({ timeout: 15000 }).catch(() => false)) {
-    await entryLink.click()
-    await page.waitForLoadState('domcontentloaded')
-    await expect(page.locator('body')).toBeVisible()
-  }
+  await page.getByRole('link', { name: 'Hello World' }).click()
+  await expect(page.getByRole('textbox', { name: /^title/i })).toBeVisible()
 })
 
 

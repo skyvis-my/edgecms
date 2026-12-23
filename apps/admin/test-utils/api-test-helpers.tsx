@@ -8,6 +8,7 @@ export function mockEdenClient() {
     edenPost: vi.fn(),
     edenPostMultipart: vi.fn(),
     edenPostForTenant: vi.fn(),
+    edenPatch: vi.fn(),
     edenPut: vi.fn(),
     edenDelete: vi.fn(),
   }

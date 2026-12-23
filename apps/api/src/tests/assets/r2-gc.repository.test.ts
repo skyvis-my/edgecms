@@ -93,13 +93,34 @@ describe('r2GcRepository', () => {
   })
 })
 
+/**
+ * Claim-path selects = claimPending rows; later selects = live-reference
+ * probe (empty = unreferenced). The probe awaits select().from().where()
+ * directly. R7 P1: the lease probe (due-rows select) precedes the legacy
+ * fallback select, so the first TWO selects are claim-shaped. (The prune
+ * guard returns before selecting on this double — no db.delete.)
+ * R7 P2: the abandoned-requeue select runs before the claim, so the first
+ * THREE selects are claim-shaped (requeue sees the same stub rows; its
+ * update applies to stub ids harmlessly through chainableUpdate).
+ */
+function probeSelectDb(rows: unknown[]) {
+  const claim = chainableSelect(rows)
+  let calls = 0
+  const select = vi.fn(() => {
+    calls += 1
+    if (calls <= 3) return claim.select()
+    return { from: () => ({ where: () => Promise.resolve([]) }) }
+  })
+  return { select }
+}
+
 describe('sweepR2GcOutbox', () => {
   it('deletes claimed keys and marks them sent', async () => {
     const rows = [
       { id: 'a', objectKey: 'k1', status: 'pending' },
       { id: 'b', objectKey: 'k2', status: 'pending' },
     ]
-    const { select } = chainableSelect(rows)
+    const { select } = probeSelectDb(rows)
     const { update } = chainableUpdate()
     const db = { select, update }
     const r2 = { delete: vi.fn(async () => undefined) }
@@ -118,7 +139,7 @@ describe('sweepR2GcOutbox', () => {
       { id: 'a', objectKey: 'k1', status: 'pending' },
       { id: 'b', objectKey: 'k2', status: 'pending' },
     ]
-    const { select } = chainableSelect(rows)
+    const { select } = probeSelectDb(rows)
     const { update, set } = chainableUpdate()
     const db = { select, update }
     const r2 = {

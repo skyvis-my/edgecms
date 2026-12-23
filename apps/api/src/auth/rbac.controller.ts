@@ -15,6 +15,7 @@ import {
   parseSuperAdminEmails,
 } from './super-admin'
 import { rbacService } from './rbac.service'
+import { usersRepository } from '@/users/users.repository'
 
 function requireTenantContext(
   set: { status?: number | string | unknown },
@@ -83,6 +84,7 @@ const ROLE_ADMIN_TENANT_ROLES = new Set(['owner', 'admin'])
  * tenant mounts. Editors are denied at every scope. Missing principal DENIES.
  */
 async function requireRoleAdminRole(ctx: {
+  db?: Database
   user?: { id?: unknown; email?: unknown; role?: unknown; emailVerified?: unknown }
   request: Request
   tenantCtx?: { tenant: { id: string; slug?: string } }
@@ -103,7 +105,17 @@ async function requireRoleAdminRole(ctx: {
   }
 
   const role = typeof user.role === 'string' ? user.role : ''
-  if (ROLE_ADMIN_GLOBAL_ROLES.has(role) || hasSuperAdminRole(role)) return
+  if (ROLE_ADMIN_GLOBAL_ROLES.has(role) || hasSuperAdminRole(role)) {
+    // R13 P2: the claimed global role rides the 300s session-cookie cache;
+    // a demoted admin keeps it until expiry. Verify fresh against D1 and
+    // fail closed (fall through to the tenant/email legs) on any doubt.
+    const claimedUserId = typeof user.id === 'string' ? user.id : undefined
+    const freshRole =
+      claimedUserId && ctx.db
+        ? await usersRepository.findRoleById(ctx.db, claimedUserId).catch(() => undefined)
+        : undefined
+    if (freshRole && (ROLE_ADMIN_GLOBAL_ROLES.has(freshRole) || hasSuperAdminRole(freshRole))) return
+  }
 
   const workerEnv = ctx.workerEnv
   if (workerEnv && isSuperAdminEmail(

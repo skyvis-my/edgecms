@@ -80,10 +80,30 @@ function readProvisionedTenantSlug(payload: unknown): string | undefined {
   return (payload as { data?: { slug?: string } }).data?.slug
 }
 
+/** Double-submit token for the credentialed provision call (session cookie rides along). */
+async function fetchProvisionCsrfToken(): Promise<string | undefined> {
+  const cookie = document.cookie
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith('csrf_token='))
+    ?.slice('csrf_token='.length)
+  if (cookie) return decodeURIComponent(cookie)
+  try {
+    const response = await fetch(`${resolveApiBasePath()}/csrf`, { credentials: 'include' })
+    if (!response.ok) return undefined
+    const payload = (await response.json()) as { data?: { csrfToken?: string } }
+    return payload.data?.csrfToken
+  } catch {
+    return undefined
+  }
+}
+
 async function provisionTenant(): Promise<boolean> {
   try {
+    const csrfToken = await fetchProvisionCsrfToken()
     const response = await fetch(`${resolveApiBasePath()}/bootstrap/provision-tenant`, {
       method: 'POST',
+      headers: csrfToken ? { 'x-csrf-token': csrfToken } : undefined,
       credentials: 'include',
     })
 

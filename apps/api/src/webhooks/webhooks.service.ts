@@ -35,7 +35,7 @@ interface TestDeliveryResult {
 }
 
 const MAX_STORED_RESPONSE_BODY_BYTES = 10_240
-const MAX_QUEUE_RETRIES = 5
+const MAX_QUEUE_RETRIES = 3
 
 /**
  * Header names the delivery signer owns. A webhook row that carries any of
@@ -196,6 +196,7 @@ const VALID_EVENT_TYPES = [
   'entry.published',
   'entry.unpublished',
   'entry.scheduled',
+  'entry.schedule_cancelled',
   'entry.bulk_updated',
   'relation.linked',
   'relation.unlinked',

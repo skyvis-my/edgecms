@@ -7,7 +7,16 @@ export function safeRedirectPath(redirect: string | undefined): string {
   if (trimmed.startsWith('//')) return '/'
 
   if (trimmed.startsWith('/')) {
-    if (trimmed.startsWith('//') || trimmed.includes('://')) return '/'
+    // R42 PE-129 (MAIN parity): '/\host' collapses to protocol-relative
+    // under WHATWG URL parsing for special schemes, and control chars /
+    // spaces can smuggle origin escapes past naive prefix checks.
+    if (
+      trimmed.startsWith('//') ||
+      trimmed.startsWith('/\\') ||
+      trimmed.includes('://') ||
+      /[\u0000-\u0020\u007f]/.test(trimmed)
+    )
+      return '/'
     return trimmed
   }
 

@@ -274,10 +274,15 @@ describe('pushPendingCommands', () => {
     expectQueueUpdate(11, 'synced')
   })
 
-  it('coalesces updateEntry commands with optimisticVersion preserving initial version', async () => {
+  // R16 P3 (MAIN parity): versioned updates never coalesce — the CAS pin
+  // belongs to exactly one command; merging would silently drop it.
+  it('does not coalesce updateEntry commands carrying optimisticVersion', async () => {
     queueUpdateEntry(12, { entryId: 'entry-1', data: { title: 'First Edit' } }, stamp(0), 1)
     queueUpdateEntry(13, { entryId: 'entry-1', data: { subtitle: 'Second Edit' } }, stamp(1), 2)
-    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1']))
+    mockedEdenPostForTenant.mockImplementation(
+      async (_path: string, payload: { commands: Array<{ payload: { entryId: string } }> }) =>
+        successResults(payload.commands.map((c) => c.payload.entryId))
+    )
 
     const result = await pushPendingCommands()
 
@@ -285,21 +290,29 @@ describe('pushPendingCommands', () => {
     expectPushSent([
       {
         type: 'updateEntry',
-        payload: {
-          entryId: 'entry-1',
-          data: { title: 'First Edit', subtitle: 'Second Edit' },
-        },
+        payload: { entryId: 'entry-1', data: { title: 'First Edit' } },
         optimisticVersion: 1,
+        timestamp: stamp(0),
+      },
+      {
+        type: 'updateEntry',
+        payload: { entryId: 'entry-1', data: { subtitle: 'Second Edit' } },
+        optimisticVersion: 2,
         timestamp: stamp(1),
       },
     ])
   })
 
-  it('coalesces non-consecutive updateEntry commands for the same entry', async () => {
+  // R16 P3 (MAIN parity): only ADJACENT updates coalesce; an intervening
+  // command is a barrier, so ordering/side effects are preserved.
+  it('does not coalesce non-consecutive updateEntry commands for the same entry', async () => {
     queueUpdateEntry(21, { entryId: 'entry-1', data: { title: 'A' } }, stamp(0))
     queueUpdateEntry(22, { entryId: 'entry-2', data: { title: 'Other' } }, stamp(1))
     queueUpdateEntry(23, { entryId: 'entry-1', data: { description: 'B' } }, stamp(2))
-    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1', 'entry-2']))
+    mockedEdenPostForTenant.mockImplementation(
+      async (_path: string, payload: { commands: Array<{ payload: { entryId: string } }> }) =>
+        successResults(payload.commands.map((c) => c.payload.entryId))
+    )
 
     const result = await pushPendingCommands()
 
@@ -307,13 +320,18 @@ describe('pushPendingCommands', () => {
     expectPushSent([
       {
         type: 'updateEntry',
-        payload: { entryId: 'entry-1', data: { title: 'A', description: 'B' } },
-        timestamp: stamp(2),
+        payload: { entryId: 'entry-1', data: { title: 'A' } },
+        timestamp: stamp(0),
       },
       {
         type: 'updateEntry',
         payload: { entryId: 'entry-2', data: { title: 'Other' } },
         timestamp: stamp(1),
+      },
+      {
+        type: 'updateEntry',
+        payload: { entryId: 'entry-1', data: { description: 'B' } },
+        timestamp: stamp(2),
       },
     ])
   })
@@ -371,10 +389,12 @@ describe('pushPendingCommands', () => {
     const result = await pushPendingCommands()
 
     // Ticket 7: replay is pinned to the row's own scope (global here).
+    // R8 P1#12: replay carries stable per-row key + abort signal (4th arg).
     expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
       '/admin/webhooks',
       { url: 'https://example.com' },
-      null
+      null,
+      expect.objectContaining({ idempotencyKey: expect.stringMatching(/^httpmut:/), signal: expect.any(AbortSignal) })
     )
     expect(mockedEdenPost).not.toHaveBeenCalled()
     expect(result.synced).toBe(1)
@@ -391,8 +411,8 @@ describe('pushPendingCommands', () => {
 
     const result = await pushPendingCommands()
 
-    expect(mockedEdenPutForTenant).toHaveBeenCalledWith('/admin/webhooks/w1', { status: 'disabled' }, null)
-    expect(mockedEdenDeleteForTenant).toHaveBeenCalledWith('/admin/webhooks/w2', null)
+    expect(mockedEdenPutForTenant).toHaveBeenCalledWith('/admin/webhooks/w1', { status: 'disabled' }, null, expect.objectContaining({ idempotencyKey: expect.stringMatching(/^httpmut:/), signal: expect.any(AbortSignal) }))
+    expect(mockedEdenDeleteForTenant).toHaveBeenCalledWith('/admin/webhooks/w2', null, expect.objectContaining({ idempotencyKey: expect.stringMatching(/^httpmut:/), signal: expect.any(AbortSignal) }))
     expect(result.synced).toBe(2)
   })
 
@@ -438,7 +458,7 @@ describe('pushPendingCommands', () => {
     // delete must never see the DELETE overtake it.
     const calls = mockedEdenPostForTenant.mock.calls.map((call) => call[0])
     expect(calls).toEqual(['/admin/webhooks', '/admin/sync/push', '/admin/sync/push'])
-    expect(mockedEdenDeleteForTenant).toHaveBeenCalledWith('/admin/webhooks/w1', null)
+    expect(mockedEdenDeleteForTenant).toHaveBeenCalledWith('/admin/webhooks/w1', null, expect.objectContaining({ idempotencyKey: expect.stringMatching(/^httpmut:/), signal: expect.any(AbortSignal) }))
     const deleteOrder =
       mockedEdenDeleteForTenant.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER
     const firstPushOrder = mockedEdenPostForTenant.mock.invocationCallOrder[1] ?? 0
@@ -545,6 +565,7 @@ describe('pullChanges', () => {
     expect(result.newCursor).toBe(1)
     expect(mockedEdenGet).toHaveBeenCalledWith('/admin/sync/pull?cursor=0&limit=100', {
       tenantSlug: null,
+        signal: expect.any(AbortSignal),
     })
     expect(mockBulkPut).toHaveBeenCalledWith([{ id: 'entry-1', title: 'New Entry' }])
   })
@@ -601,6 +622,7 @@ describe('pullChanges', () => {
     expect(mockSyncStateGet).toHaveBeenCalledWith('tenant:tenant-a')
     expect(mockedEdenGet).toHaveBeenCalledWith('/admin/sync/pull?cursor=42&limit=100', {
       tenantSlug: 'tenant-a',
+        signal: expect.any(AbortSignal),
     })
     expect(result.newCursor).toBe(42)
     expect(mockPut).toHaveBeenCalledWith(

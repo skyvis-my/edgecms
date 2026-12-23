@@ -1,9 +1,15 @@
-import { Link, useLocation } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
-import { Copy, Pencil, Send, Trash, Undo2, X } from 'lucide-react'
+import { Copy, MoreHorizontal, Pencil, Send, Trash, Undo2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
-import { getCurrentTenantSlug } from '@/features/tenants/api'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import type { Entry } from '../api/entries-api'
 import {
   useCancelSchedule,
@@ -15,9 +21,10 @@ import { useEntriesContext } from './entries-provider'
 
 type EntriesRowActionsProps = {
   row: Row<Entry>
+  editEntryPath: string
 }
 
-export function EntriesRowActions({ row }: EntriesRowActionsProps) {
+export function EntriesRowActions({ row, editEntryPath }: EntriesRowActionsProps) {
   const { setDeleteDialogOpen } = useEntriesContext()
   const duplicateEntry = useDuplicateEntry()
   const publishEntry = usePublishEntry()
@@ -25,13 +32,6 @@ export function EntriesRowActions({ row }: EntriesRowActionsProps) {
   const cancelSchedule = useCancelSchedule()
 
   const entry = row.original
-  const { pathname } = useLocation()
-  const collectionSlug = pathname.split('/collections/')[1]?.split('/entries')[0]
-  const tenantSlug = getCurrentTenantSlug()
-  const editEntryPath = tenantSlug
-    ? `/tenants/${tenantSlug}/collections/${collectionSlug ?? entry.collectionId}/entries/${entry.slug}`
-    : '/admin/tenants'
-
   const handleDuplicate = () => {
     duplicateEntry.mutate(entry.id, {
       onSuccess: () => toast.success('Entry duplicated successfully'),
@@ -40,22 +40,31 @@ export function EntriesRowActions({ row }: EntriesRowActionsProps) {
   }
 
   const handlePublish = () => {
-    publishEntry.mutate(entry.id, {
-      onSuccess: () => toast.success('Entry published successfully'),
+    publishEntry.mutate({ id: entry.id, optimisticVersion: entry.version }, {
+      onSuccess: (data) =>
+        data?.schedulerSyncRequired
+          ? toast.warning('Published, but schedule cancellation is unconfirmed — the entry may still publish on its old schedule.')
+          : toast.success('Entry published successfully'),
       onError: () => toast.error('Failed to publish entry'),
     })
   }
 
   const handleUnpublish = () => {
-    unpublishEntry.mutate(entry.id, {
-      onSuccess: () => toast.success('Entry unpublished (moved to draft)'),
+    unpublishEntry.mutate({ id: entry.id, optimisticVersion: entry.version }, {
+      onSuccess: (data) =>
+        data?.schedulerSyncRequired
+          ? toast.warning('Unpublished, but schedule cancellation is unconfirmed — the entry may still publish.')
+          : toast.success('Entry unpublished (moved to draft)'),
       onError: () => toast.error('Failed to unpublish entry'),
     })
   }
 
   const handleCancelSchedule = () => {
-    cancelSchedule.mutate(entry.id, {
-      onSuccess: () => toast.success('Schedule cancelled'),
+    cancelSchedule.mutate({ id: entry.id, optimisticVersion: entry.version }, {
+      onSuccess: (data) =>
+        data?.schedulerSyncRequired
+          ? toast.warning('Schedule cancelled, but cancellation is unconfirmed — the armed transition may still fire.')
+          : toast.success('Schedule cancelled'),
       onError: () => toast.error('Failed to cancel schedule'),
     })
   }
@@ -70,77 +79,62 @@ export function EntriesRowActions({ row }: EntriesRowActionsProps) {
     entry.status === 'scheduled' || (entry.status === 'published' && Boolean(entry.unpublishAt))
 
   return (
-    <div className='flex items-center justify-end gap-1.5'>
-      <Button variant='outline' size='sm' asChild>
-        <Link to={editEntryPath}>
-          <Pencil className='mr-1.5 size-3.5' />
-          Edit
-        </Link>
-      </Button>
-
-      {entry.status === 'published' ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
         <Button
           type='button'
           variant='ghost'
-          size='sm'
-          onClick={handleUnpublish}
+          size='icon'
+          className='size-11 text-muted-foreground hover:text-foreground md:size-9'
+          aria-label={`Actions for ${entry.slug}`}
           disabled={isPending}
-          title='Unpublish entry back to draft'
         >
-          <Undo2 className='mr-1.5 size-3.5' />
-          Unpublish
+          <MoreHorizontal className='size-4' aria-hidden='true' />
         </Button>
-      ) : (
-        <Button
-          type='button'
-          variant='secondary'
-          size='sm'
-          onClick={handlePublish}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align='end' className='w-48'>
+        <DropdownMenuItem asChild>
+          <Link to={editEntryPath}>
+            <Pencil className='mr-2 size-4' />
+            Edit
+          </Link>
+        </DropdownMenuItem>
+
+        {entry.status === 'published' ? (
+          <DropdownMenuItem onSelect={handleUnpublish} disabled={isPending}>
+            <Undo2 className='mr-2 size-4' />
+            Unpublish
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem onSelect={handlePublish} disabled={isPending}>
+            <Send className='mr-2 size-4' />
+            Publish
+          </DropdownMenuItem>
+        )}
+
+        {hasScheduledTransition && (
+          <DropdownMenuItem onSelect={handleCancelSchedule} disabled={isPending}>
+            <X className='mr-2 size-4' />
+            Cancel schedule
+          </DropdownMenuItem>
+        )}
+
+        <DropdownMenuItem onSelect={handleDuplicate} disabled={isPending}>
+          <Copy className='mr-2 size-4' />
+          Duplicate
+        </DropdownMenuItem>
+
+        <DropdownMenuSeparator />
+
+        <DropdownMenuItem
+          variant='destructive'
+          onSelect={() => setDeleteDialogOpen(entry.id)}
           disabled={isPending}
-          title='Publish entry immediately'
         >
-          <Send className='mr-1.5 size-3.5' />
-          Publish
-        </Button>
-      )}
-
-      {hasScheduledTransition && (
-        <Button
-          type='button'
-          variant='ghost'
-          size='sm'
-          onClick={handleCancelSchedule}
-          disabled={isPending}
-          title='Cancel scheduled transition'
-        >
-          <X className='mr-1.5 size-3.5 text-destructive' />
-          Cancel Schedule
-        </Button>
-      )}
-
-      <Button
-        type='button'
-        variant='outline'
-        size='sm'
-        onClick={handleDuplicate}
-        disabled={isPending}
-        title='Duplicate entry'
-      >
-        <Copy className='mr-1.5 size-3.5' />
-        Duplicate
-      </Button>
-
-      <Button
-        type='button'
-        variant='outline'
-        size='sm'
-        onClick={() => setDeleteDialogOpen(entry.id)}
-        disabled={isPending}
-        title='Delete entry'
-      >
-        <Trash className='mr-1.5 size-3.5 text-destructive' />
-        Delete
-      </Button>
-    </div>
+          <Trash className='mr-2 size-4' />
+          Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }

@@ -21,6 +21,10 @@ function getPreviewHmacKey(secret: string): Promise<CryptoKey> {
 }
 
 export type PreviewTokenPayload = {
+  // R40 PE-2: protocol discriminator — shared-secret HMAC tokens from
+  // other protocols (x402, asset URLs) must never verify as preview.
+  // (MAIN parity.)
+  typ?: string
   tenantSlug: string
   entrySlug?: string
   entryId?: string
@@ -120,6 +124,7 @@ export async function generatePreviewToken(
   const exp = now + ttl
 
   const payload: PreviewTokenPayload = {
+    typ: 'preview',
     tenantSlug: options.tenantSlug,
     entrySlug: options.entrySlug,
     entryId: options.entryId,
@@ -176,6 +181,11 @@ export async function verifyPreviewToken(
     payload = JSON.parse(jsonStr) as PreviewTokenPayload
   } catch {
     return { valid: false, error: 'Failed to decode token payload' }
+  }
+
+  // R40 PE-2: refuse non-preview protocol tokens even with a valid HMAC.
+  if (payload.typ !== 'preview') {
+    return { valid: false, error: 'Invalid token type' }
   }
 
   const currentNow = options?.nowSeconds ?? Math.floor(Date.now() / 1000)

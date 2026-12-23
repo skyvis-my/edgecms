@@ -212,7 +212,10 @@ describe('API contract export & core bootstrapper', () => {
       )
       expect(res.status).toBe(204)
       expect(res.headers.get('access-control-allow-origin')).toBeNull()
-      expect(res.headers.get('cache-control')).toContain('public, max-age=86400')
+      // R41 PE-119: disallowed preflight is no-store + Vary: Origin (never
+      // shared-cacheable); allowed preflights keep the long public max-age.
+      expect(res.headers.get('cache-control')).toContain('no-store')
+      expect(res.headers.get('vary')).toContain('Origin')
     })
 
     it('rejects unsupported content-type on API POST requests with payload (415)', async () => {

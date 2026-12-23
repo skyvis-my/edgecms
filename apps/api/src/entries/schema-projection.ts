@@ -12,7 +12,7 @@ export function projectEntryDataWithSchema(
     if (field.renamedFrom && projected[field.renamedFrom] !== undefined) {
       projected[field.name] = projected[field.renamedFrom]
     } else if (field.defaultValue !== undefined) {
-      projected[field.name] = field.defaultValue
+      projected[field.name] = structuredClone(field.defaultValue)
     }
   }
   return projected

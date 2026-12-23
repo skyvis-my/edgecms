@@ -47,6 +47,13 @@ mock.module('@/auth/auth', () => {
   }
 })
 
+// R16 P1: privileged claims fresh-verified; fixture user really is admin.
+mock.module('@/users/users.repository', () => ({
+  usersRepository: {
+    findRoleById: vi.fn(async () => 'admin'),
+  },
+}))
+
 const { createApp } = await import('@/app')
 const { createPluginRuntime } = await import('@/plugins/plugin-loader')
 const { bootstrapApp } = await import('@/runtime/bootstrap')

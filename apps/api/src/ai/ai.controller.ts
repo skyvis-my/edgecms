@@ -8,6 +8,9 @@ import { aiImportsController } from './ai-imports.controller'
 import { getRequestPathname } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 import { createAiHostHooks } from '@/host/ai-hooks'
+import { getDeferredWorkScheduler } from '@/commands/deferred-work'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
+import { isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { createCommandHostHooks, getCommandLimitError } from '@/host/command-hooks'
 import { getHostRuntime } from '@/host/host-context'
 import { respondLimitExceeded } from '@/host/limits'
@@ -65,7 +68,13 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     }
 
     try {
+      const waitUntil = getDeferredWorkScheduler(elysiaCtx)
+      const actorTenantRole = await resolveRequestMembershipRole(db, elysiaCtx.request, user.id, tenantCtx)
       const result = await executeGeneratedCommands({
+        actorTenantId: tenantCtx?.tenant.id,
+        actorTenantRole,
+        executionCtx: waitUntil ? { waitUntil } : undefined,
+        actorSuperAdminByEmail: isSuperAdminEmail(user.email, parseSuperAdminEmails(workerEnv?.SUPER_ADMIN_EMAILS), user.emailVerified === true),
         prompt: body.prompt,
         previewReceipt: body.previewReceipt,
         dryRun: body.dryRun,

@@ -101,6 +101,36 @@ function startSyncEventStream() {
   }
 }
 
+
+/** R35 P2-14: cross-tab drain lock (MAIN withQueueDrainLock parity). */
+type QueueLockHandle = { readonly name: string } | undefined
+type QueueLockManager = {
+  request<T>(
+    name: string,
+    options: { mode?: 'exclusive' | 'shared'; ifAvailable?: boolean },
+    callback: (lock: QueueLockHandle) => Promise<T> | T
+  ): Promise<T>
+}
+
+function getQueueLockManager(): QueueLockManager | undefined {
+  if (typeof navigator === 'undefined') return undefined
+  const locks = (navigator as { locks?: QueueLockManager }).locks
+  return locks && typeof locks.request === 'function' ? locks : undefined
+}
+
+async function runSyncUnderCrossTabLock<T>(run: () => Promise<T>): Promise<T | null> {
+  const locks = getQueueLockManager()
+  if (!locks) return run()
+  return locks.request<T | null>(
+    'edgecms:command-queue-drain',
+    { mode: 'exclusive', ifAvailable: true },
+    async (lock) => {
+      if (!lock) return null
+      return run()
+    }
+  )
+}
+
 async function executeSyncWithStateUpdates(): Promise<void> {
   const store = useSyncStore.getState()
 
@@ -112,7 +142,12 @@ async function executeSyncWithStateUpdates(): Promise<void> {
     store.setStatus('syncing')
     store.setError(null)
 
-    const summary = await sync()
+    const summary = await runSyncUnderCrossTabLock(() => sync())
+    if (summary === null) {
+      // Another tab holds the drain lock — leave queue state to it.
+      store.setStatus('idle')
+      return
+    }
 
     const syncState = await db.syncState.get(syncStateKey(getCurrentTenantSlug()))
     if (syncState?.lastSyncAt) {

@@ -79,8 +79,12 @@ On first run, `scripts/prepare-local-dev.ts` writes `apps/api/.dev.vars` with ge
 ## Publish and read your first entry
 
 1. In the admin, open the tenant and the `smoke-posts` collection (or create your own collection or singleton).
-2. Create an entry.
-3. Check its SEO fields, locale, media and schedule, then publish it.
+2. Choose **New entry**. The sidebar closes while you write. Use **Toggle Sidebar** to reopen it. Press Enter in a single-line title to move to the body when available. Expand **Entry details** to change the generated slug or optional metadata.
+3. Choose **Save** to open the saved draft. Check its SEO fields, locale, media and schedule. Use **Preview** to review it, then **Publish** when ready.
+
+   To return later, click the title in the entries list. On desktop, **View** shows optional columns. On phones, status appears below each title. In the editor, tap the eye for **Preview** or the calendar for **Schedule**. The menu at the end of each row contains publishing, duplication and deletion controls.
+
+   For a text suggestion, focus the field and select the sparkle button. This sends the current field text for a preview. Accept or reject the suggestion before saving.
 4. Read it through the public API:
 
    ```bash

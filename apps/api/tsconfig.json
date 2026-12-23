@@ -21,6 +21,14 @@
       "@edgecms/schemas/*": ["../../packages/schemas/src/*"]
     }
   },
-  "include": ["src/**/*.ts"],
+  // PE-282: include deploy configs like MAIN so cf/drizzle config type
+  // errors fail typecheck instead of surfacing at deploy time.
+  "include": [
+    "src/**/*.ts",
+    "cloudflare.config.ts",
+    "wrangler.config.ts",
+    "drizzle.config.ts",
+    "drizzle.local.config.ts"
+  ],
   "exclude": ["node_modules"]
 }

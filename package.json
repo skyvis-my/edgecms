@@ -71,7 +71,7 @@
     "publish:packages:dry-run": "bun scripts/publish-packages.ts --dry-run",
     "check:docs": "bun scripts/docs-claim-scan.ts docs/public && bun scripts/docs-link-check.ts docs",
     "check:all": "bun run check:merge-markers && bun run check:types && bun run check:no-axios && bun run check:tests && bun run check:package && bun run check:docs && bun run check:lint",
-    "check:all:full": "bun run check:all && bun run check:bundle && bun run check:coverage && bun run test:prd-smoke",
+    "check:all:full": "bun run check:all && bun run check:bundle && bun run check:release && bun run check:coverage && bun run test:prd-smoke",
     "clean": "bun run --filter '*' clean && rm -rf node_modules",
     "check:bundle": "bun scripts/check-bundle-budget.ts"
   },

@@ -177,6 +177,17 @@ describe('publicController', () => {
     expect(response.headers.get('cache-tag')).toBe('collection:posts,locale:ms')
     expect(response.headers.get('x-edgecms-cache')).toBe('hit')
   })
+  it('rejects an invalid locale parameter before any snapshot work (400)', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/public/posts?locale=not_a_locale!!')
+    )
+
+    expect(response.status).toBe(400)
+    const body = (await response.json()) as { error?: string }
+    expect(body.error).toBe('Invalid locale parameter')
+    expect(kvService.getSnapshot).not.toHaveBeenCalled()
+  })
+
 
   it('GET /:collectionSlug returns stable error shape and no-store for invalid filters', async () => {
     const response = await app.handle(new Request('http://localhost/api/public/posts?filter[id]=e1'))
@@ -310,7 +321,7 @@ describe('publicController', () => {
     const cacheTagHeader = response.headers.get('cache-tag')
     expect(cacheTagHeader).toContain('t:tenant-a:c:c1')
     expect(cacheTagHeader).toContain('t:tenant-a:c:posts')
-    expect(cacheTagHeader).toContain('collection:posts,locale:fr,entry:entry-1')
+    expect(cacheTagHeader).toContain('collection:c1,locale:fr,entry:entry-1')
   })
 
   it('GET /:collectionSlug handles list snapshot miss by storing snapshot and tags', async () => {
@@ -596,8 +607,13 @@ describe('publicController', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(response.headers.get('cache-control')).toContain('max-age=31536000')
-    expect(response.headers.get('content-type')).toContain('image/webp')
+    // R40 PE-29: a failed transform falls back to raw bytes WITHOUT the
+    // immutable year-long cache (previously raw JPEG was cached immutable).
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    // R38 P2 (MAIN parity): fallback bytes are the stored JPEG; labeling
+    // them image/webp (the requested format) was the bug. The transform
+    // params still ride the header for the edge to apply.
+    expect(response.headers.get('content-type')).toContain('image/jpeg')
     expect(response.headers.get('x-image-transform')).toBe('fallback')
     const transformParams = JSON.parse(response.headers.get('x-image-transform-params') ?? '{}')
     // w/h snap UP to canonical sizes {150,320,480,768,1024,1536,2048} so unique
@@ -907,5 +923,19 @@ describe('publicController', () => {
       })
     )
     expect(weakWildcardRes.status).toBe(304)
+  })
+})
+
+describe('withX402SettledNoStore (R41 PE-32)', () => {
+  it('rewrites settled responses to no-store and leaves others untouched', async () => {
+    const { withX402SettledNoStore: wrap } = (await import('../../public/public.controller')) as any
+    const original = new Response('paid-bytes', {
+      headers: { 'Cache-Control': 'public, max-age=31536000, immutable', 'CDN-Cache-Control': 'public, max-age=31536000' },
+    })
+    const settled = wrap(original.clone(), true)
+    expect(settled.headers.get('Cache-Control')).toBe('no-store')
+    expect(settled.headers.get('CDN-Cache-Control')).toBe('no-store')
+    const unsettled = wrap(original.clone(), false)
+    expect(unsettled.headers.get('Cache-Control')).toContain('immutable')
   })
 })

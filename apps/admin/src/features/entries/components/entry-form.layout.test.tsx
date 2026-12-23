@@ -17,6 +17,14 @@ vi.mock('@/features/tenants/api', () => ({
 }))
 
 vi.mock('../api/entries-api', () => ({
+  entriesKeys: {
+    all: ['entries'] as const,
+    lists: () => ['entries', 'list'] as const,
+    list: (params?: unknown) => ['entries', 'list', params ?? {}] as const,
+    details: () => ['entries', 'detail'] as const,
+    detail: (id: string) => ['entries', 'detail', id] as const,
+    byIdentifier: (id: string, c?: string) => ['entries', 'detail', id, 'by-identifier', c] as const,
+  },
   useCreateEntry: vi.fn().mockReturnValue({ mutateAsync: mockCreateEntryMutateAsync }),
   useUpdateEntry: vi.fn().mockReturnValue({ mutateAsync: mockUpdateEntryMutateAsync }),
   usePublishEntry: vi.fn().mockReturnValue(mutationStub()),
@@ -28,6 +36,7 @@ vi.mock('../api/entries-api', () => ({
 
 vi.mock('@/features/commands/use-execute-command', () => ({
   useDryRunCommand: vi.fn().mockReturnValue(mutationStub()),
+  useExecuteCommand: vi.fn().mockReturnValue(mutationStub()),
 }))
 
 vi.mock('./field-renderer', () => ({
@@ -52,22 +61,6 @@ vi.mock('./locale-switcher', () => ({
   LocaleSwitcher: ({ children }: { children?: ReactNode }) => (
     <div data-testid='locale-switcher'>{children}</div>
   ),
-}))
-
-vi.mock('@/components/ui/select', () => ({
-  Select: ({ children, disabled }: { children?: ReactNode; disabled?: boolean }) => (
-    <div data-testid='entry-status-select-root' data-disabled={String(Boolean(disabled))}>
-      {children}
-    </div>
-  ),
-  SelectContent: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  SelectItem: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-  SelectTrigger: ({ children, ...props }: { children?: ReactNode }) => (
-    <button type='button' {...props}>
-      {children}
-    </button>
-  ),
-  SelectValue: ({ placeholder }: { placeholder?: string }) => <span>{placeholder}</span>,
 }))
 
 const { EntryForm } = await import(`./entry-form`)
@@ -204,7 +197,7 @@ describe('EntryForm layout', () => {
     mockUpdateEntryMutateAsync.mockResolvedValue({})
   })
 
-  it('renders a dedicated two-column content editor layout', () => {
+  it('keeps article fields visible with collapsed metadata', () => {
     const view = renderEntryForm({
       mode: 'edit',
       entry: createEntry({
@@ -213,7 +206,33 @@ describe('EntryForm layout', () => {
       collection: createCollection(ARTICLE_FIELDS),
     })
 
-    expect(view.getByTestId('entry-content-layout').className).toContain('lg:grid-cols-2')
+    expect(view.getByText('Entry details').closest('details')?.open).toBe(false)
+    expect(view.getByTestId('field-body')).toBeInTheDocument()
+  })
+
+  it('retains the unsaved title after a failed create', async () => {
+    mockCreateEntryMutateAsync.mockRejectedValueOnce(new Error('Invalid entry'))
+    const view = renderEntryForm({ mode: 'create', collection: createCollection() })
+    fillTitle(view, 'Keep this title')
+    clickSave(view)
+    await waitFor(() => expect(mockCreateEntryMutateAsync).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(view.getByText('Unsaved')).toBeInTheDocument())
+    expect(titleValue(view)).toBe('Keep this title')
+  })
+
+  it('stays in the editor when the offline queue returns no saved entry', async () => {
+    mockCreateEntryMutateAsync.mockResolvedValueOnce(undefined)
+    const onSaved = vi.fn()
+    const view = render(
+      <EntryForm mode='create' collection={createCollection()} onSaved={onSaved} />,
+      { wrapper: createWrapper() }
+    )
+    fillTitle(view, 'Local draft')
+    clickSave(view)
+    await waitFor(() => expect(mockCreateEntryMutateAsync).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(view.getByText('Unsaved')).toBeInTheDocument())
+    expect(onSaved).not.toHaveBeenCalled()
+    expect(titleValue(view)).toBe('Local draft')
   })
 
   it('keeps manual slug and does not override from title once slug has value', () => {
@@ -233,7 +252,8 @@ describe('EntryForm layout', () => {
       collection: createCollection(),
     })
 
-    expect(view.getByTestId('entry-status-select-root').getAttribute('data-disabled')).toBe('true')
+    expect(view.getByTestId('entry-status')).toHaveTextContent('Published')
+    expect(view.queryByRole('combobox', { name: 'Status' })).toBeNull()
   })
 
   it('shows an autosave conflict warning before saving over a newer draft', () => {

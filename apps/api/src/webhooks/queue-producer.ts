@@ -6,7 +6,11 @@ import type { Database } from '@/database/db'
 import { logger } from '@/observability/logger'
 import type { EventType, WebhookEvent } from './event-bus'
 import { outboxRepository } from './outbox.repository'
-import { sendQueueMessages } from './queue-payload-budget'
+import {
+  QUEUE_MESSAGE_MAX_BYTES,
+  sendQueueMessages,
+  serializedByteLength,
+} from './queue-payload-budget'
 import { incrementMetric } from '@/observability/metrics'
 import {
   WEBHOOK_FANOUT_CEILING,
@@ -103,9 +107,13 @@ function toQueueMessages(
   const deliverableWebhooks = subscriptionRows.filter((webhook) =>
     canDeliver(webhook.tenantId, eventScope)
   )
+  // Single choke point for live emission and outbox-relay replay: slim
+  // here so oversized events deliver (truncated) instead of throwing at
+  // send time and dead-lettering after the retry ceiling (MAIN parity).
+  const queuedEvent = slimWebhookEventForQueue(event)
   return deliverableWebhooks.map((webhook) => ({
     webhookId: webhook.id,
-    eventPayload: event,
+    eventPayload: queuedEvent,
     webhookUrl: webhook.url,
     // webhookSecret / webhookHeaders intentionally omitted: secrets and
     // auth headers must not persist in queue bodies. The consumer re-reads
@@ -176,34 +184,102 @@ async function findMessagesForEvent(
   return toQueueMessages(matching, event)
 }
 
+/**
+ * Slimming threshold for queue-bound events. The platform cap is
+ * QUEUE_MESSAGE_MAX_BYTES (128_000); events above this budget get their
+ * entry `data` replaced with a truncated marker so the delivery still
+ * happens instead of dead-lettering deterministically on every retry.
+ * Receivers can detect `data.__webhookTruncated === true` and refetch the
+ * entry through the API when they need the full payload.
+ */
+export const WEBHOOK_EVENT_SLIM_THRESHOLD_BYTES = 100_000
+
+function truncateEntryData(row: unknown): unknown {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row
+  const record = row as Record<string, unknown>
+  const data = record.data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return row
+  return {
+    ...record,
+    data: { __webhookTruncated: true, keys: Object.keys(data).slice(0, 20) },
+  }
+}
+
+function minimalEntrySummary(row: unknown): unknown {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row
+  const record = row as Record<string, unknown>
+  const summary: Record<string, unknown> = {}
+  for (const key of ['id', 'slug', 'status', 'collectionId', 'tenantId', 'createdAt', 'updatedAt', 'publishedAt']) {
+    const value = record[key]
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null) {
+      summary[key] = value
+    }
+  }
+  summary.data = { __webhookTruncated: true, keys: [] }
+  return summary
+}
+
+/**
+ * Return a queue-safe copy of an oversized event. Small events pass
+ * through untouched (same object). Slimming only replaces entry `data`
+ * payloads; ids, slugs, statuses, timestamps, and metadata are kept.
+ */
+export function slimWebhookEventForQueue(event: WebhookEvent): WebhookEvent {
+  const sizeOf = (candidate: WebhookEvent) => serializedByteLength(candidate) ?? Number.POSITIVE_INFINITY
+  if (sizeOf(event) <= WEBHOOK_EVENT_SLIM_THRESHOLD_BYTES) return event
+
+  const data = (event.data ?? {}) as { before?: unknown; after?: unknown; metadata?: unknown }
+  let candidate: WebhookEvent = {
+    ...event,
+    data: { ...data, after: truncateEntryData(data.after) },
+  }
+  if (sizeOf(candidate) > WEBHOOK_EVENT_SLIM_THRESHOLD_BYTES) {
+    candidate = { ...candidate, data: { ...candidate.data, before: truncateEntryData(data.before) } }
+  }
+  if (sizeOf(candidate) > QUEUE_MESSAGE_MAX_BYTES) {
+    const current = candidate.data as { before?: unknown; after?: unknown; metadata?: unknown }
+    candidate = {
+      ...candidate,
+      data: {
+        ...current,
+        after: minimalEntrySummary(current.after),
+        before: minimalEntrySummary(current.before),
+      },
+    }
+  }
+  incrementMetric('webhook_payload_slimmed_total', { event: event.event })
+  logger.warn('webhook_payload_slimmed_for_queue', {
+    eventId: event.id,
+    eventType: event.event,
+    originalBytes: sizeOf(event),
+    slimmedBytes: sizeOf(candidate),
+    maxBytes: QUEUE_MESSAGE_MAX_BYTES,
+  })
+  return candidate
+}
+
 export async function buildMessagesForEvent(
   db: Database,
   event: WebhookEvent,
   cachedWebhooks?: WebhookRow[]
 ): Promise<WebhookQueueMessage[]> {
-  try {
-    if (cachedWebhooks) {
-      const matching = cachedWebhooks.filter((webhook) =>
-        (webhook.events as EventType[]).includes(event.event)
-      )
-      const messages = toQueueMessages(matching, event)
-      if (messages === null) {
-        logger.warn('webhook_enqueue_malformed_scope_dropped', {
-          eventId: event.id,
-          eventType: event.event,
-        })
-        return []
-      }
-      return messages
+  // Propagate lookup failures (MAIN parity): returning [] here made
+  // outbox-relay callers markSent intents whose deliveries never queued.
+  if (cachedWebhooks) {
+    const matching = cachedWebhooks.filter((webhook) =>
+      (webhook.events as EventType[]).includes(event.event)
+    )
+    const messages = toQueueMessages(matching, event)
+    if (messages === null) {
+      logger.warn('webhook_enqueue_malformed_scope_dropped', {
+        eventId: event.id,
+        eventType: event.event,
+      })
+      return []
     }
-    return (await findMessagesForEvent(db, event)) ?? []
-  } catch (error) {
-    logger.error('webhook_enqueue_failed', {
-      eventType: event.event,
-      error: error instanceof Error ? error.message : String(error),
-    })
-    return []
+    return messages
   }
+  return (await findMessagesForEvent(db, event)) ?? []
 }
 
 export function initWebhookProducer(
@@ -222,6 +298,7 @@ export function initWebhookProducer(
     'entry.published',
     'entry.unpublished',
     'entry.scheduled',
+    'entry.schedule_cancelled',
     'entry.bulk_updated',
     'relation.linked',
     'relation.unlinked',

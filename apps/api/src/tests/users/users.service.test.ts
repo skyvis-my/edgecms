@@ -49,14 +49,19 @@ describe('usersService', () => {
       superAdminEmails: [],
     })
 
-    expect(mockFindForAdminListing).toHaveBeenCalledWith(db, 'tenant-1')
+    // R5 P2 #53: listing now passes clamped paging (defaults 100/0).
+    expect(mockFindForAdminListing).toHaveBeenCalledWith(db, 'tenant-1', {
+      limit: 100,
+      offset: 0,
+    })
+    // Tenant-scoped listing: membership role wins over the global role.
     expect(result).toEqual([
       expect.objectContaining({
         id: 'u1',
         firstName: 'Jane',
         lastName: 'Doe',
         username: 'jane',
-        role: 'admin',
+        role: 'editor',
       }),
     ])
   })
@@ -67,6 +72,7 @@ describe('usersService', () => {
         id: 'u2',
         name: 'Root User',
         email: 'root@example.com',
+        emailVerified: true,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-01T00:00:00.000Z',
         globalRole: 'viewer',

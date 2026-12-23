@@ -31,6 +31,9 @@ vi.mock('@/entries/entries.repository', () => ({
 mock.module('@/collections/schema-snapshots.repository', () => ({
   schemaSnapshotsRepository: {
     findLatestSnapshot: mockFindLatestSnapshot,
+    // R42 PE-180: id-only probe derives from the same mock.
+    findLatestSnapshotId: async (...args: unknown[]) =>
+      ((await (mockFindLatestSnapshot as (...a: unknown[]) => Promise<{ id: string } | undefined>)(...args))?.id),
   },
 }))
 vi.mock('@/sync/sync.repository', () => ({

@@ -16,6 +16,12 @@ describe('safeRedirectPath', () => {
     expect(safeRedirectPath('')).toBe('/')
   })
 
+  it('rejects backslash and control-char origin escapes (R42 PE-129)', () => {
+    expect(safeRedirectPath('/\\evil.example/phish')).toBe('/')
+    expect(safeRedirectPath('/entries\u0000.evil.example')).toBe('/')
+    expect(safeRedirectPath('/entries next')).toBe('/')
+  })
+
   it('extracts path from absolute same-origin URLs', () => {
     const original = globalThis.location
     Object.defineProperty(globalThis, 'location', {

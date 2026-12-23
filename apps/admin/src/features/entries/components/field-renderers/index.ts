@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import type { ArrayItemSubfield } from '@/features/entries/components/field-renderer-utils'
+import type { ArrayItemSubfield } from '@edgecms/schemas/editor'
 import { ArrayField } from './array-field'
 import { BooleanField } from './boolean-field'
 import { ColorField } from './color-field'

@@ -150,7 +150,8 @@ describe('Scheduling Handlers', () => {
       expect(entriesService.update).toHaveBeenCalledWith(
         mockDb,
         entryId,
-        { status: 'scheduled', publishAt },
+        // R39 P2: handlers canonicalize schedule timestamps to ISO-Z.
+        { status: 'scheduled', publishAt: new Date(publishAt).toISOString() },
         'user-123',
         undefined,
         undefined
@@ -159,7 +160,7 @@ describe('Scheduling Handlers', () => {
         mockEnv,
         entryId,
         'publish',
-        publishAt,
+        new Date(publishAt).toISOString(),
         {
           collectionSlug: 'posts',
           locales: ['en'],
@@ -298,7 +299,8 @@ describe('Scheduling Handlers', () => {
       expect(entriesService.update).toHaveBeenCalledWith(
         mockDb,
         entryId,
-        { unpublishAt, status: 'published' },
+        // R39 P2: handlers canonicalize schedule timestamps to ISO-Z.
+        { unpublishAt: new Date(unpublishAt).toISOString(), status: 'published' },
         'user-123',
         undefined,
         undefined
@@ -307,7 +309,7 @@ describe('Scheduling Handlers', () => {
         mockEnv,
         entryId,
         'unpublish',
-        unpublishAt,
+        new Date(unpublishAt).toISOString(),
         {
           collectionSlug: 'posts',
           locales: ['en'],

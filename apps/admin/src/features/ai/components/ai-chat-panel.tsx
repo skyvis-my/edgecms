@@ -1,6 +1,7 @@
 import { useParams } from '@tanstack/react-router'
 import { Loader2Icon, SendIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -22,6 +23,7 @@ type Message = {
   role: 'user' | 'assistant'
   content: string
   commands?: CommandEnvelope[]
+  previewReceipt?: string
   results?: CommandResult[]
   workflowSteps?: AiWorkflowStep[]
   timestamp: Date
@@ -97,6 +99,7 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
         role: 'assistant',
         content: response.explanation,
         commands: response.commands,
+        previewReceipt: response.previewReceipt ?? response.commands[0]?.previewReceipt,
         workflowSteps: [
           {
             id: 'preview-generated',
@@ -125,11 +128,16 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
       return
 
     try {
-      const response = await aiCommand.mutateAsync({
-        prompt: message.originalPrompt, // Use the original user prompt
-        context,
-        dryRun: false, // Execute for real
-      })
+      // Execute exactly the reviewed preview via its receipt. Re-prompting
+      // with the original prompt could execute a different (regenerated)
+      // plan than the one the user reviewed, and the API rejects
+      // dryRun:false without a receipt outright. MAIN parity.
+      const previewReceipt = message.previewReceipt ?? message.commands[0]?.previewReceipt
+      if (!previewReceipt) {
+        toast.error('Preview expired — ask again to generate a new preview before executing.')
+        return
+      }
+      const response = await aiCommand.mutateAsync({ previewReceipt, dryRun: false })
 
       setMessages((prev) =>
         prev.map((msg, _idx) =>

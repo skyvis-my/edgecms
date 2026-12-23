@@ -5,6 +5,7 @@ import { API_VERSION } from '@/version'
 export type SubsystemHealth = {
   status: 'ok' | 'missing' | 'error'
   latencyMs?: number
+  /** Generic failure reason only — raw binding errors must not leak to clients. */
   error?: string
 }
 
@@ -22,20 +23,45 @@ export interface HealthStatus {
   }
 }
 
+export const HEALTH_PROBE_TIMEOUT_MS = 3000
+
+const GENERIC_PROBE_ERROR = 'probe_failed'
+const PROBE_TIMEOUT_ERROR = 'probe_timeout'
+
+async function withProbeTimeout<T>(probe: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      probe,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(PROBE_TIMEOUT_ERROR)), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+// PE-237 (MAIN parity): per-probe deadline + generic errors — a hung
+// binding cannot stall /api/health and raw D1/KV errors never leak.
 async function probeBinding<T>(
   binding: T | undefined,
-  probeFn: (b: T) => Promise<void>
+  probeFn: (b: T) => Promise<void>,
+  timeoutMs: number = HEALTH_PROBE_TIMEOUT_MS
 ): Promise<SubsystemHealth> {
   if (!binding) return { status: 'missing' }
   const start = Date.now()
   try {
-    await probeFn(binding)
+    await withProbeTimeout(probeFn(binding), timeoutMs)
     return { status: 'ok', latencyMs: Date.now() - start }
   } catch (err) {
     return {
       status: 'error',
       latencyMs: Date.now() - start,
-      error: err instanceof Error ? err.message : 'Unknown error',
+      error:
+        err instanceof Error && err.message === PROBE_TIMEOUT_ERROR
+          ? PROBE_TIMEOUT_ERROR
+          : GENERIC_PROBE_ERROR,
     }
   }
 }
@@ -63,11 +89,26 @@ export async function buildHealthStatus(bindings?: {
     probeBinding(kv, async (k) => {
       await k.get('__health_probe__')
     }),
-    probeBinding(r2, async () => {
+    probeBinding(r2, async (bucket) => {
+      // PE-237: cheap real roundtrip (head null when absent is healthy);
+      // a no-op probe reported dead R2 as ok.
+      if (typeof bucket.head === 'function') {
+        await bucket.head('__health_probe__')
+      }
     }),
-    probeBinding(assets, async () => {
+    probeBinding(assets, async (bucket) => {
+      const asR2 = bucket as unknown as { head?: (key: string) => Promise<unknown> }
+      const asFetcher = bucket as unknown as { fetch?: (input: RequestInfo) => Promise<unknown> }
+      if (typeof asR2.head === 'function') {
+        await asR2.head('__health_probe__')
+      } else if (typeof asFetcher.fetch === 'function') {
+        await asFetcher.fetch('http://localhost/__health_probe__')
+      }
     }),
-    probeBinding(scheduler, async () => {
+    probeBinding(scheduler, async (namespace) => {
+      if (typeof namespace.idFromName === 'function') {
+        namespace.idFromName('__health_probe__')
+      }
     }),
     probeBinding(webhooks, async () => {
     }),

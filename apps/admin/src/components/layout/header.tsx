@@ -6,10 +6,11 @@ import { cn } from '@/lib/utils'
 
 type HeaderProps = React.HTMLAttributes<HTMLElement> & {
   fixed?: boolean
+  compact?: boolean
   ref?: React.Ref<HTMLElement>
 }
 
-export function Header({ className, fixed, children, ...props }: HeaderProps) {
+export function Header({ className, fixed, compact, children, ...props }: HeaderProps) {
   const [offset, setOffset] = useState(0)
 
   useEffect(() => {
@@ -42,8 +43,14 @@ export function Header({ className, fixed, children, ...props }: HeaderProps) {
             'after:absolute after:inset-0 after:-z-10 after:bg-background/20 after:backdrop-blur-lg'
         )}
       >
-        <SidebarTrigger variant='outline' className='h-11 w-11 max-md:scale-125' />
-        <Separator orientation='vertical' className='h-6' />
+        {compact ? (
+          <SidebarTrigger />
+        ) : (
+          <>
+            <SidebarTrigger variant='outline' className='h-11 w-11 max-md:scale-125' />
+            <Separator orientation='vertical' className='h-6' />
+          </>
+        )}
         {children}
       </div>
     </header>

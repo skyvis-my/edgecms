@@ -8,7 +8,7 @@ import {
 
 const { packageRoot, packageJson } = loadPackage(import.meta.url)
 
-const requiredFiles = ['src/index.ts', 'src/commands.ts', 'src/editor.ts', 'README.md']
+const requiredFiles = ['src/index.ts', 'src/commands.ts', 'src/editor.ts', 'src/editor-fields.ts', 'README.md']
 
 requireFiles(packageRoot, requiredFiles)
 requirePublishable(packageJson)

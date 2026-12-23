@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { getRouteApi, Link, useParams } from '@tanstack/react-router'
 import { ChevronLeft, MoreHorizontal, Plus, Settings2 } from 'lucide-react'
 import { ConfigDrawer } from '@/components/config-drawer'
@@ -32,6 +33,18 @@ function EntriesWorkspace() {
   const collectionsPath = `/tenants/${tenantSlug}/collections`
   const selectedStatus = Array.isArray(search.status) ? search.status[0] : undefined
 
+  // R33 P2 (#23): the table global filter lives in the URL `filter` param —
+  // debounce it into the server `q` instead of filtering only the current
+  // page client-side (a page-3 match used to read as "No entries found").
+  const rawFilterParam = (search as Record<string, unknown>).filter
+  const rawFilter = typeof rawFilterParam === 'string' ? rawFilterParam : ''
+  const [debouncedQ, setDebouncedQ] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(rawFilter.trim()), 300)
+    return () => clearTimeout(t)
+  }, [rawFilter])
+  const [sortParam, setSortParam] = useState<string | undefined>(undefined)
+
   const {
     data: collection,
     isLoading: isLoadingCollection,
@@ -43,9 +56,13 @@ function EntriesWorkspace() {
     isLoading: isLoadingEntries,
     error: entriesError,
   } = useEntries({
-    collectionId,
-    collectionSlug: collectionId,
+    // Row mutations invalidate lists by canonical collection ID, even on slug routes.
+    collectionId: collection?.id ?? collectionId,
+    collectionSlug: collection?.slug ?? collectionId,
+    enabled: !!collection,
     status: selectedStatus,
+    q: debouncedQ || undefined,
+    sort: sortParam,
     page: search.page,
     perPage: search.pageSize,
   })
@@ -64,7 +81,7 @@ function EntriesWorkspace() {
 
   return (
     <>
-      <Header fixed>
+      <Header fixed compact>
         <Search />
         <div className='ms-auto flex items-center space-x-4'>
           <ThemeSwitch />
@@ -73,18 +90,22 @@ function EntriesWorkspace() {
         </div>
       </Header>
 
-      <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
-        <div className='flex flex-wrap items-start justify-between gap-4'>
-          <div className='space-y-2'>
-            <Button variant='ghost' size='sm' asChild className='-ml-2 w-fit'>
-              <Link to={collectionsPath}>
-                <ChevronLeft className='mr-1 size-4' />
-                Back to Content Manager
+      <Main className='flex min-w-0 flex-1 flex-col gap-4 pt-3 focus:outline-none target:focus:outline-2 sm:gap-5'>
+        <div className='flex flex-wrap items-end justify-between gap-3'>
+          <div className='min-w-0 flex-1 space-y-1'>
+            <Button variant='ghost' size='sm' asChild className='-ms-2 w-fit gap-1 text-muted-foreground'>
+              <Link to={collectionsPath} viewTransition={false}>
+                <ChevronLeft className='size-4' />
+                Collections
               </Link>
             </Button>
-            <div>
-              <h2 className='text-2xl font-bold tracking-tight'>{collection?.name ?? 'Entries'}</h2>
-              <p className='text-sm text-muted-foreground'>{totalRows} entries found</p>
+            <div className='flex flex-wrap items-center gap-x-2'>
+              <h1 className='text-2xl font-semibold tracking-tight wrap-anywhere'>{collection?.name ?? 'Entries'}</h1>
+              {!isLoading && !error && (
+                <span className='rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground tabular-nums'>
+                  {totalRows}<span className='sr-only'>{totalRows === 1 ? ' entry' : ' entries'}</span>
+                </span>
+              )}
             </div>
           </div>
 
@@ -92,7 +113,7 @@ function EntriesWorkspace() {
             <div className='flex items-center gap-2'>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant='outline' size='icon'>
+                  <Button variant='ghost' size='icon' className='max-md:size-11'>
                     <MoreHorizontal className='size-4' />
                     <span className='sr-only'>Open collection actions</span>
                   </Button>
@@ -100,17 +121,17 @@ function EntriesWorkspace() {
                 <DropdownMenuContent align='end'>
                   <DropdownMenuItem asChild>
                     <Link to={editSchemaPath}>
-                      <Settings2 className='mr-2 size-4' />
+                      <Settings2 className='size-4' />
                       Edit schema
                     </Link>
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <Button asChild>
-                <Link to={createEntryPath}>
-                  <Plus className='mr-2 size-4' />
-                  Create new entry
+              <Button asChild className='max-md:h-11'>
+                <Link to={createEntryPath} viewTransition={false}>
+                  <Plus className='size-4' />
+                  New entry
                 </Link>
               </Button>
             </div>
@@ -132,11 +153,14 @@ function EntriesWorkspace() {
 
         {collection && !isLoading && !error && (
           <EntriesTable
+            key={JSON.stringify([tenantSlug, collection.id])}
+            tenantSlug={tenantSlug}
             data={entries}
             collection={collection}
             totalRows={totalRows}
             search={search as Record<string, unknown>}
             navigate={navigate}
+            onSortingChange={setSortParam}
           />
         )}
       </Main>

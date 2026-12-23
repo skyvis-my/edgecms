@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -122,7 +122,10 @@ async function writePackageManifests(root: string, fixture: ResolvedFixture) {
       {
         name: 'edgecms-api',
         version: fixture.apiPackageVersion,
-        scripts: { 'deploy:production': 'wrangler deploy --env production' },
+        scripts: {
+          'deploy:staging': 'wrangler deploy --env staging',
+          'deploy:production': 'wrangler deploy --env production',
+        },
       },
       null,
       2
@@ -163,10 +166,28 @@ async function createFixture(options?: FixtureOptions) {
   const fixture = resolveFixture(options)
 
   await writePackageManifests(root, fixture)
+  // R9 P1-16: the lockstep gate imports PUBLISHABLE_PACKAGES from the real
+  // publish script and verifies each dir under the fixture root — seed
+  // version-aligned manifests for every publishable package.
+  for (const dir of ['packages/schemas', 'packages/create-app', 'packages/plugin-sdk', 'packages/runtime', 'packages/client']) {
+    await writeFixtureFile(
+      root,
+      `${dir}/package.json`,
+      `${JSON.stringify({ name: dir, version: fixture.version }, null, 2)}\n`
+    )
+  }
   await writeVersionFile(root, fixture)
   await writeChangelogFile(root, fixture)
   await writeWranglerFile(root, fixture)
   await writeDeploymentWorkflows(root, fixture)
+  // R7 P2: the readiness gate's secret-scan step is unconditional and
+  // fail-closed on a missing scanner — fixtures must carry the real
+  // scanner (its working-tree fallback covers non-git fixture roots).
+  await writeFixtureFile(
+    root,
+    'scripts/secret-scan.ts',
+    await readFile(path.join(process.cwd(), 'scripts/secret-scan.ts'), 'utf8')
+  )
 
   createdRoots.push(root)
   return root
@@ -210,7 +231,41 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('passes when production deploy script targets --mode production (cf CLI)', async () => {
-    const fixtureRoot = await createFixture()
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '',
+        '[env.staging]',
+        'name = "edgecms-api-staging"',
+        '[[env.staging.d1_databases]]',
+        'database_id = "real-staging-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '[[env.staging.kv_namespaces]]',
+        'id = "real-staging-kv-id"',
+        '',
+        '[env.production]',
+        'name = "edgecms-api-production"',
+        'account_id = "fixture-account-id"',
+        '',
+        '[env.production.vars]',
+        'ENVIRONMENT = "production"',
+        '',
+        '[env.production.triggers]',
+        'crons = ["*/5 * * * *"]',
+        '',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+        '[[env.production.kv_namespaces]]',
+        'id = "real-production-kv-id"',
+        '',
+        '[[env.production.queues.consumers]]',
+        'queue = "edgecms-webhook-queue-production"',
+        'dead_letter_queue = "edgecms-webhook-dlq-production"',
+        '',
+      ].join('\n'),
+    })
     await writeFixtureFile(
       fixtureRoot,
       'apps/api/package.json',
@@ -218,17 +273,65 @@ describe('check-release-readiness.sh', () => {
         {
           name: 'edgecms-api',
           version: '0.1.0',
-          scripts: { 'deploy:production': 'bun run build:worker && cf deploy --mode production' },
+          scripts: {
+            'deploy:staging': 'wrangler deploy --env staging',
+            'deploy:production': 'bun run build:worker && cf deploy --mode production',
+          },
         },
         null,
         2
       )
     )
+    // Prebuilt resolved artifact (SKIP_CF_DRY_RUN=1): the production branch
+    // outputs the cf gate asserts on.
+    await writeFixtureFile(
+      fixtureRoot,
+      'apps/api/.cloudflare/output/v0/workers/default/worker.config.json',
+      JSON.stringify({
+        name: 'edgecms-api-production',
+        triggers: [
+          {
+            type: 'queue',
+            name: 'edgecms-webhook-queue-production',
+            deadLetterQueue: 'edgecms-webhook-dlq-production',
+          },
+          {
+            type: 'queue',
+            name: 'edgecms-webhook-dlq-production',
+          },
+          { type: 'scheduled', schedule: '*/5 * * * *' },
+        ],
+        env: {
+          DB: { id: 'real-production-db-id' },
+          CACHE: {},
+          MEDIA: {},
+          ASSET_VECTORS: {},
+          WEBHOOK_QUEUE: {},
+          PUBLISH_SCHEDULER: {},
+          ASSETS: {},
+          ENVIRONMENT: 'production',
+        },
+        exports: { PublishScheduler: { storage: 'sqlite' } },
+      })
+    )
+    await writeFixtureFile(
+      fixtureRoot,
+      'apps/api/.cloudflare/output/v0/config.json',
+      JSON.stringify({
+        accountId: 'fixture-account-id',
+        buildContext: { mode: 'production' },
+      })
+    )
 
-    const { exitCode, stdout } = await runReadinessCheck(fixtureRoot)
+    const { exitCode, stdout } = await runReadinessCheck(fixtureRoot, {
+      SKIP_CF_DRY_RUN: '1',
+    })
 
     expect(exitCode).toBe(0)
     expect(stdout).toContain('[PASS] apps/api deploy:production targets env: production')
+    expect(stdout).toContain(
+      '[PASS] cf deploy --mode production resolved artifact: cron triggers'
+    )
   })
 
   it('fails when wrangler.toml still contains placeholder resource IDs', async () => {

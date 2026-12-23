@@ -155,7 +155,10 @@ const mockUsersService = {
 }
 const mockUsersRepository = {
   countAll: vi.fn(async () => 1),
-  findRoleById: vi.fn(async () => 'admin'),
+  hasAnyUser: vi.fn(async () => true),
+  // R14 P1-2: the super-admin gate fresh-verifies the claimed role via
+  // D1; the bench actor claims superadmin, so the fresh read must agree.
+  findRoleById: vi.fn(async () => 'superadmin'),
   findFirstUserId: vi.fn(async () => 'bench-user-1'),
 }
 const mockEnsureUserHasOnboardingTenant = vi.fn(async () => ({
@@ -553,6 +556,11 @@ function installBenchmarkModuleMocks(): void {
   }))
 
   mock.module('@/assets/assets.service', () => ({
+    // R14 P1-11 helpers (controller imports them; bench never uploads).
+    DIRECT_UPLOAD_INTENT_TTL_SECONDS: 3600,
+    directUploadIntentKey: (scope: string, id: string) => `direct-upload-intent:${scope}:${id}`,
+    readDirectUploadIntent: async () => null,
+    clearDirectUploadIntent: async () => {},
     assetsService: mockAssetsService,
     DEFAULT_ASSET_UPLOAD_MAX_BYTES: 5 * 1024 * 1024,
     DEFAULT_ASSET_UPLOAD_MAX_DIMENSION: 2048,
@@ -821,7 +829,8 @@ describe('API in-process benchmark contract', () => {
         assertResponse: (_response, body) => {
           const parsed = parseJsonBody(body) as { needsOnboarding?: unknown }
           expect(parsed.needsOnboarding).toBe(false)
-          expect(mockUsersRepository.countAll).toHaveBeenCalled()
+          // R35 P3-J: anonymous bootstrap probes hasAnyUser, not countAll.
+          expect(mockUsersRepository.hasAnyUser).toHaveBeenCalled()
         },
       },
       {
@@ -907,7 +916,7 @@ describe('API in-process benchmark contract', () => {
         name: 'POST /api/admin/entries mocked admin create full app',
         expectedStatus: 201,
         request: () =>
-          new Request('http://localhost/api/admin/entries', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({ collectionId: 'collection-1', data: { title: 'Hello' } }),
@@ -917,7 +926,7 @@ describe('API in-process benchmark contract', () => {
         name: 'POST /api/admin/entries/:entryId/duplicate mocked admin mutation full app',
         expectedStatus: 201,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1/duplicate', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/duplicate', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({}),
@@ -927,7 +936,7 @@ describe('API in-process benchmark contract', () => {
         name: 'PUT /api/admin/entries/:entryId mocked admin update full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1', {
             method: 'PUT',
             headers: jsonHeaders(),
             body: JSON.stringify({ data: { title: 'Updated' } }),
@@ -937,7 +946,7 @@ describe('API in-process benchmark contract', () => {
         name: 'DELETE /api/admin/entries/:entryId mocked admin delete full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1', {
             method: 'DELETE',
             headers: jsonHeaders(),
           }),
@@ -960,7 +969,7 @@ describe('API in-process benchmark contract', () => {
         name: 'POST /api/admin/collections mocked admin create full app',
         expectedStatus: 201,
         request: () =>
-          new Request('http://localhost/api/admin/collections', {
+          new Request('http://localhost/api/tenants/acme/api/admin/collections', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({
@@ -973,7 +982,7 @@ describe('API in-process benchmark contract', () => {
         name: 'PUT /api/admin/collections/:collectionId mocked admin update full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/collections/collection-1', {
+          new Request('http://localhost/api/tenants/acme/api/admin/collections/collection-1', {
             method: 'PUT',
             headers: jsonHeaders(),
             body: JSON.stringify({ name: 'Articles Updated' }),
@@ -983,7 +992,7 @@ describe('API in-process benchmark contract', () => {
         name: 'DELETE /api/admin/collections/:collectionId mocked admin delete full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/collections/collection-1', {
+          new Request('http://localhost/api/tenants/acme/api/admin/collections/collection-1', {
             method: 'DELETE',
             headers: jsonHeaders(),
           }),

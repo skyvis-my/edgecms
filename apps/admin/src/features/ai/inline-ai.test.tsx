@@ -61,7 +61,6 @@ function renderInlineAiAssist(overrides: Partial<ComponentProps<typeof InlineAiA
       fieldType='text'
       currentValue=''
       collectionSlug='articles'
-      siblingValues={{}}
       onAcceptSuggestion={onAcceptSuggestion}
       {...overrides}
     />,

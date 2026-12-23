@@ -86,6 +86,7 @@ export async function runWorkflow(
   steps[1] = startStep(steps[1]!)
   let generatedCommands: CommandEnvelope[] = []
   let explanation = ''
+  let generationError: string | null = null
   try {
     const generated = await deps.generateCommands({
       prompt: workflow.buildPrompt(input),
@@ -97,13 +98,26 @@ export async function runWorkflow(
     generatedCommands = generated.commands
     explanation = generated.explanation
     steps[1] = completeStep(steps[1]!)
-  } catch {
+  } catch (err) {
     steps[1] = failStep(steps[1]!)
+    generationError = err instanceof Error ? err.message : String(err)
+  }
+
+  // R15 P1-8: never substitute the sample-ID fallbackCommands on failure
+  // or empty generation — the controller reported success:true with a
+  // plan targeting nonexistent sample entries, hiding the failure.
+  // Generation problems fail the workflow (controller maps to 400).
+  if (generationError !== null) {
+    throw new Error(
+      `Workflow "${workflow.label}" failed to generate commands: ${generationError}`
+    )
+  }
+  if (generatedCommands.length === 0) {
+    throw new Error(`Workflow "${workflow.label}" generated no commands`)
   }
 
   steps[2] = startStep(steps[2]!)
-  const fallbackCommands = workflow.fallbackCommands(input)
-  const commands = generatedCommands.length > 0 ? generatedCommands : fallbackCommands
+  const commands = generatedCommands
   const resolvedExplanation =
     explanation.trim().length > 0
       ? explanation

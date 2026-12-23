@@ -351,7 +351,7 @@ describe('HS-06 limit enforcer', () => {
     ).toBeNull()
   })
 
-  it('fails open when the provider throws', async () => {
+  it('fails closed for tenant-scoped checks when the provider throws (R37 P2-15)', async () => {
     const enforcer = createLimitEnforcer({
       limits: {
         check: () => {
@@ -359,7 +359,10 @@ describe('HS-06 limit enforcer', () => {
         },
       },
     })
-    expect(await enforcer.check(undefined, { dimension: 'commands', amount: 1, tenant: acme })).toBeNull()
+    const denied = await enforcer.check(undefined, { dimension: 'commands', amount: 1, tenant: acme })
+    expect(denied?.status).toBe(402)
+    // Non-tenant-scoped checks stay fail-open.
+    expect(await enforcer.check(undefined, { dimension: 'commands', amount: 1 })).toBeNull()
   })
 
   it('emits tenant.limit_reached once per tenant, dimension and period', async () => {

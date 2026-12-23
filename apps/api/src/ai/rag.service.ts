@@ -4,6 +4,7 @@ import type { Env } from '@/env'
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 
 const EMBEDDING_MODEL = '@cf/baai/bge-base-en-v1.5'
 const EMBEDDING_DIMENSION = 768
@@ -31,11 +32,31 @@ async function sha256Hex(value: string): Promise<string> {
  * text fits under the cap (join separators are not counted against it, and
  * callers slice to their own ceilings regardless).
  */
+const RAG_TITLE_MAX_CHARS = 512
+
+function resolveDisplayTitle(
+  entryData: Record<string, unknown>,
+  fallbacks: Array<string | null | undefined>
+): string {
+  const pick = (value: unknown): string => {
+    if (typeof value === 'string') return value
+    if (value && typeof value === 'object') {
+      for (const localeValue of Object.values(value as Record<string, unknown>)) {
+        if (typeof localeValue === 'string' && localeValue.length > 0) return localeValue
+      }
+    }
+    return ''
+  }
+  const raw = pick(entryData.title) || pick(entryData.name)
+  const resolved = raw || fallbacks.find((f) => typeof f === 'string' && f.length > 0) || ''
+  return resolved.slice(0, RAG_TITLE_MAX_CHARS)
+}
+
 export function extractTextFromContent(
   value: unknown,
   maxChars: number = Number.POSITIVE_INFINITY
 ): string {
-  const budget = { remaining: maxChars }
+  const budget = { remaining: maxChars, truncated: false }
   // Ticket 42: structural caps. The char budget alone does not bound the
   // walk — a text-free container tree never spends it, and unbounded
   // recursion on a deeply nested payload throws RangeError, aborting the
@@ -49,13 +70,22 @@ export function extractTextFromContent(
       budget.remaining -= text.length
       return text
     }
+    budget.truncated = true
     const cut = text.slice(0, Math.max(0, budget.remaining))
     budget.remaining = 0
     return cut
   }
   const walk = (current: unknown, depth: number): string => {
-    if (!current || budget.remaining <= 0) return ''
-    if (depth > MAX_DEPTH || ++visitedNodes > MAX_VISITED_NODES) return ''
+    // R28 P3 (A76): exact-fit exhaustion with content remaining is still
+      // truncation — flag it instead of breaking silently at the guard.
+      if (!current || budget.remaining <= 0) {
+        if (current && budget.remaining <= 0) budget.truncated = true
+        return ''
+      }
+    if (depth > MAX_DEPTH || ++visitedNodes > MAX_VISITED_NODES) {
+      budget.truncated = true
+      return ''
+    }
     if (typeof current === 'string') {
       // Ticket 42: bound the regex input by the remaining budget before the
       // two global replaces — a multi-MB HTML leaf otherwise pays O(size)
@@ -95,7 +125,14 @@ export function extractTextFromContent(
     }
     return ''
   }
-  return walk(value, 0)
+  const extracted = walk(value, 0)
+  // R27 P3: extraction truncation was silent — the indexed text could be a
+  // prefix of the entry with no signal. Warn + count once per call.
+  if (budget.truncated) {
+    logger.warn('rag_extraction_truncated', { maxChars })
+    incrementMetric('rag_extraction_truncated_total', {})
+  }
+  return extracted
 }
 
 /** Embedding/snippet consumers never read past this many extracted chars. */
@@ -364,7 +401,7 @@ async function retainStillPublished(
       const row = rowById.get(match.entryId)
       if (!row) return match
       const entryData = (row.data ?? {}) as Record<string, unknown>
-      const title = String(entryData.title || entryData.name || row.slug || row.id)
+      const title = resolveDisplayTitle(entryData, [row.slug, row.id])
       const snippet = extractTextFromContent(entryData, RAG_EXTRACTION_CHAR_BUDGET).slice(0, 300)
       return {
         ...match,
@@ -475,7 +512,7 @@ export const ragService = {
       const collectionSlug = collection?.slug ?? entry.collectionId
 
       const entryData = (entry.data ?? {}) as Record<string, unknown>
-      const title = String(entryData.title || entryData.name || entry.slug || entry.id)
+      const title = resolveDisplayTitle(entryData, [entry.slug, entry.id])
       const fullText = `${title} ${extractTextFromContent(entryData, RAG_EXTRACTION_CHAR_BUDGET)}`.trim()
 
       if (!fullText) return false
@@ -491,31 +528,46 @@ export const ragService = {
       } catch {
       }
 
-      const vector = await getEmbedding(env, fullText)
-      if (!vector) {
-        logger.warn('rag_index_skipped_embedding_unavailable', { entryId })
-        return false
-      }
-      await vectorize.upsert([
-          {
-            id: vectorId,
-            values: vector,
-            metadata: {
-              // Kind stamp: this index is shared with asset vectors, which
-              // also carry tenantId — without `kind`, neither query filter
-              // can keep the other namespace out of its topK server-side.
-              kind: 'content',
-              contentHash,
-              entryId,
-              collectionSlug,
-              title: title.slice(0, 100),
-              snippet: fullText.slice(0, 300),
-              tenantId: tenantScope,
+      // R33 P2 (#9): bounded retries for transient embedding/Vectorize
+      // failures (MAIN parity) — the deferred caller runs this exactly
+      // once; the cron sweep is the backstop for longer outages.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const vector = await getEmbedding(env, fullText)
+          if (!vector) {
+            logger.warn('rag_index_skipped_embedding_unavailable', { entryId })
+            return false
+          }
+          await vectorize.upsert([
+            {
+              id: vectorId,
+              values: vector,
+              metadata: {
+                // Kind stamp: this index is shared with asset vectors, which
+                // also carry tenantId — without `kind`, neither query filter
+                // can keep the other namespace out of its topK server-side.
+                kind: 'content',
+                contentHash,
+                entryId,
+                collectionSlug,
+                title: title.slice(0, 100),
+                snippet: fullText.slice(0, 300),
+                tenantId: tenantScope,
+              },
             },
-          },
-        ])
-
-      return true
+          ])
+          return true
+        } catch (attemptError) {
+          if (attempt === 3) throw attemptError
+          logger.warn('rag_index_retrying', {
+            entryId,
+            attempt,
+            error: attemptError instanceof Error ? attemptError.message : String(attemptError),
+          })
+          await new Promise((resolve) => setTimeout(resolve, attempt * 250))
+        }
+      }
+      return false
     } catch (err) {
       logger.warn('rag_indexing_failed', {
         entryId,
@@ -560,11 +612,17 @@ export const ragService = {
     const { db, env, query, tenantId, collectionSlug } = params
     const limit = clampRagLimit(params.limit)
     const tenantScope = tenantId?.trim() || 'global'
-    const cleanQuery = query.trim()
+    // R28 P3 (A57, MAIN parity): cap query length before embed spends.
+    const cleanQuery = query.trim().slice(0, 512)
     if (!cleanQuery) return []
-    if (!(await isTenantAiEnabled({ db, workerEnv: env, tenantId }))) return []
+    // R28 P2 (A22, MAIN parity): AI-off gates only the Vectorize leg — the
+    // D1 fallback below still serves deterministic ranking.
+    const aiEnabled = await isTenantAiEnabled({ db, workerEnv: env, tenantId })
 
-    const canQuery = typeof env?.ASSET_VECTORS?.query === 'function' && hasModelEmbeddingSource(env)
+    const canQuery =
+      aiEnabled &&
+      typeof env?.ASSET_VECTORS?.query === 'function' &&
+      hasModelEmbeddingSource(env)
     const queryVector = canQuery ? await getEmbedding(env, cleanQuery) : null
 
     let partialIndexHits: RagSearchResult[] | null = null
@@ -614,7 +672,7 @@ export const ragService = {
         if (entry.status !== 'published' || !isWithinPublishWindow(entry, fallbackNow)) continue
         if (seen.has(entry.id) || (collectionSlug && entry.collectionSlug !== collectionSlug)) continue
         const entryData = (entry.data ?? {}) as Record<string, unknown>
-        const title = String(entryData.title || entryData.name || entry.slug || entry.id)
+        const title = resolveDisplayTitle(entryData, [entry.slug, entry.id])
         const fullText = `${title} ${extractTextFromContent(entryData, RAG_EXTRACTION_CHAR_BUDGET)}`.trim()
         if (!fullText) continue
 
@@ -635,8 +693,120 @@ export const ragService = {
         if (scored.length > remaining) scored.pop()
       }
       return partialIndexHits ? [...partialIndexHits, ...scored] : scored
-    } catch {
+    } catch (err) {
+      // R28 P3 (A79, MAIN parity): fallback failures are visible, not [].
+      logger.error('rag_search_fallback_failed', {
+        tenantScope,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      incrementMetric('rag_search_fallback_failures_total', {})
       return []
     }
   },
+}
+
+// R33 P2 (#9): MAIN-parity reindex backstop — publish-time indexing failures
+// (transient Vectorize/embedding outages beyond the retry loop) otherwise
+// lose semantic-search coverage until the entry is republished.
+
+type SweepCursor = { updatedAt: string; id: string }
+
+/**
+ * R41 PE-101: KV-persisted (updatedAt, id) page cursor for the cron
+ * sweeps. Without it every tick re-processed the same bounded window
+ * and starved the rest of the corpus. Best-effort: no KV binding ⇒
+ * null cursor ⇒ first page only.
+ */
+async function readSweepCursor(
+  env: Env | undefined,
+  key: string
+): Promise<SweepCursor | null> {
+  try {
+    const kv = (env as { CACHE?: KVNamespace } | undefined)?.CACHE
+    if (!kv || typeof kv.get !== 'function') return null
+    const raw = await kv.get(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<SweepCursor>
+    return typeof parsed.updatedAt === 'string' && typeof parsed.id === 'string'
+      ? { updatedAt: parsed.updatedAt, id: parsed.id }
+      : null
+  } catch (err) {
+    logger.warn('sweep_cursor_read_failed', {
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return null
+  }
+}
+
+async function advanceSweepCursor(
+  env: Env | undefined,
+  key: string,
+  targets: Array<{ id: string; updatedAt?: unknown }>,
+  limit: number,
+  firstFailureIndex?: number
+): Promise<void> {
+  try {
+    const kv = (env as { CACHE?: KVNamespace } | undefined)?.CACHE
+    if (!kv) return
+    // R42 PE-146: never advance past the first failed target — the
+    // cursor stops at the last consecutive success so the next tick
+    // retries the failure promptly instead of stranding it until wrap.
+    if (firstFailureIndex !== undefined) {
+      if (firstFailureIndex === 0) {
+        // No progress this tick: keep the cursor on a full page (retry
+        // the same window); on a short page the pass ended, so reset.
+        if (targets.length < limit && typeof kv.delete === 'function') {
+          await kv.delete(key)
+        }
+        return
+      }
+      const lastOk = targets[firstFailureIndex - 1]
+      if (lastOk && typeof lastOk.updatedAt === 'string') {
+        await kv.put(key, JSON.stringify({ updatedAt: lastOk.updatedAt, id: lastOk.id }))
+      }
+      return
+    }
+    const last = targets[targets.length - 1]
+    if (targets.length >= limit && last && typeof last.updatedAt === 'string') {
+      await kv.put(key, JSON.stringify({ updatedAt: last.updatedAt, id: last.id }))
+    } else if (typeof kv.delete === 'function') {
+      // Short page ⇒ pass complete; next tick restarts from the corpus head.
+      await kv.delete(key)
+    }
+  } catch (err) {
+    logger.warn('sweep_cursor_advance_failed', {
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
+const RAG_SWEEP_CURSOR_KEY = 'cron-sweep:rag-reindex'
+
+/**
+ * R41 PE-101: pages ALL published entries ascending behind a KV cursor
+ * so repeated ticks drain the corpus; unchanged content short-circuits
+ * on the stored contentHash guard.
+ */
+export async function sweepRagReindex(
+  db: Database,
+  env: Env | undefined,
+  limit = 25
+): Promise<{ attempted: number; indexed: number }> {
+  const boundedLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 25))
+  const cursor = await readSweepCursor(env, RAG_SWEEP_CURSOR_KEY)
+  const targets = await entriesRepository.findRecentlyPublished(db, boundedLimit, cursor)
+  let indexed = 0
+  let firstFailureIndex: number | undefined
+  for (const [idx, target] of targets.entries()) {
+    if (await ragService.indexPublishedEntry(db, env, target.id, target.tenantId)) {
+      indexed++
+    } else if (firstFailureIndex === undefined) {
+      firstFailureIndex = idx
+    }
+  }
+  await advanceSweepCursor(env, RAG_SWEEP_CURSOR_KEY, targets, boundedLimit, firstFailureIndex)
+  logger.info('rag_reindex_sweep_done', { attempted: targets.length, indexed })
+  return { attempted: targets.length, indexed }
 }

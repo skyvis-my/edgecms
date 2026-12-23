@@ -154,7 +154,8 @@ describe('entriesRepository', () => {
       expect(mockLte).toHaveBeenCalledWith(entries.publishAt, now)
       expect(mockIsNull).toHaveBeenCalledWith(entries.unpublishAt)
       expect(mockGt).toHaveBeenCalledWith(entries.unpublishAt, now)
-      expect(mockOr).toHaveBeenCalledTimes(2)
+      // Guarded visibility: status-in, scheduled-requires-publishAt, both windows.
+      expect(mockOr).toHaveBeenCalledTimes(3)
       expect(mockOr).toHaveBeenCalledWith(expect.objectContaining({ type: 'isNull', value: entries.publishAt }), expect.objectContaining({ type: 'lte', left: entries.publishAt, right: now }))
       expect(mockOr).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'isNull', value: entries.unpublishAt }),

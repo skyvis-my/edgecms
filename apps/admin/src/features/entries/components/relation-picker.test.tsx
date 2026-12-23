@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Entry } from '../api/entries-api'
 
 const mockEntries: Entry[] = []
@@ -11,10 +11,26 @@ vi.mock('@/features/collections/api/collections-api', () => ({
 }))
 
 vi.mock('../api/entries-api', () => ({
-  useEntries: () => ({
-    data: { data: mockEntries },
-    isLoading: mockLoading,
-  }),
+  // R41 PE-89: selected-entry labels resolve through the batch endpoint.
+  useEntriesByIds: () => ({ data: mockEntries }),
+  // R5: picker filtering is server-side (q param) since the client refilter
+  // was removed — the mock honors q like the API does (slug + string data).
+  useEntries: (opts?: { q?: string }) => {
+    const q = opts?.q?.toLowerCase()
+    const filtered = q
+      ? mockEntries.filter(
+          (e) =>
+            e.slug.toLowerCase().includes(q) ||
+            Object.values(e.data).some((v) => typeof v === 'string' && v.toLowerCase().includes(q))
+        )
+      : mockEntries
+    return {
+      data: { data: filtered },
+      isLoading: mockLoading,
+      isError: false,
+      refetch: vi.fn(),
+    }
+  },
 }))
 
 import { RelationPicker } from './relation-picker'
@@ -154,7 +170,7 @@ describe('RelationPicker', () => {
     expect(onSelect).toHaveBeenCalledWith('e2')
   })
 
-  it('filters entries by search query across slug and string values', () => {
+  it('filters entries by search query across slug and string values', async () => {
     mockEntries.push(
       {
         id: 'e1',
@@ -191,12 +207,13 @@ describe('RelationPicker', () => {
 
     const searchInput = screen.getByPlaceholderText('Search entries...')
     fireEvent.change(searchInput, { target: { value: 'Apple' } })
-    expect(screen.getByText('Red Apple')).toBeDefined()
-    expect(screen.queryByText('Green Pear')).toBeNull()
+    expect(await screen.findByText('Red Apple')).toBeDefined()
+    // Debounce (250ms) means the unfiltered rows linger until it fires.
+    await waitFor(() => expect(screen.queryByText('Green Pear')).toBeNull())
 
     fireEvent.change(searchInput, { target: { value: 'beta' } })
-    expect(screen.getByText('Green Pear')).toBeDefined()
-    expect(screen.queryByText('Red Apple')).toBeNull()
+    expect(await screen.findByText('Green Pear')).toBeDefined()
+    await waitFor(() => expect(screen.queryByText('Red Apple')).toBeNull())
   })
 
   it('shows loading and empty states', () => {

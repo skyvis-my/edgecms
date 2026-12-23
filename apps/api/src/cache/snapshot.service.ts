@@ -1,9 +1,17 @@
 import { and, eq, gt, inArray, like, or, sql, type SQL } from 'drizzle-orm'
+import { publicEntryStatuses } from '@/shared/schemas/entry'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
 import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
-import { relationsResolver, type PopulatedEntry } from '@/relations/relations.resolver'
+import {
+  newPopulateBudget,
+  PUBLIC_POPULATE_MAX_RELATION_ROWS,
+  PUBLIC_POPULATE_MAX_RELATION_STATEMENTS,
+  relationsResolver,
+  type PopulatedEntry,
+  type RelationTargetFilter,
+} from '@/relations/relations.resolver'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 import { buildLocaleFieldIndex, flattenLocaleFields } from '@/shared/locale'
@@ -61,6 +69,9 @@ interface ListSnapshot {
   total: number
   tenantId?: string
   cache?: SnapshotCacheTtls
+  hasRelationTargets?: true
+  // R27 P2: populate degraded under the public budget (MAIN parity).
+  populateTruncated?: true
 }
 
 interface EntrySnapshot {
@@ -81,6 +92,9 @@ interface EntrySnapshot {
   generatedAt: string
   tenantId?: string
   cache?: SnapshotCacheTtls
+  hasRelationTargets?: true
+  // R27 P2: populate degraded under the public budget (MAIN parity).
+  populateTruncated?: true
 }
 
 interface SnapshotCacheTtls {
@@ -102,9 +116,16 @@ async function populateSingleEntry(
   entry: EntryRow,
   fieldNames: string[],
   maxDepth: number,
-  tenantId?: string
+  tenantId: string | undefined,
+  includeTarget: RelationTargetFilter
 ): Promise<PopulatedEntry> {
   if (typeof relationsResolver.populateMany === 'function') {
+    // R27 P2 (MAIN parity): run under the tight public budget and surface
+    // degradation on the entry instead of dropping the truncation signal.
+    const budget = newPopulateBudget(
+      PUBLIC_POPULATE_MAX_RELATION_STATEMENTS,
+      PUBLIC_POPULATE_MAX_RELATION_ROWS
+    )
     const [populated] = await relationsResolver.populateMany(
       db,
       [entry],
@@ -113,11 +134,16 @@ async function populateSingleEntry(
       maxDepth,
       new Set(),
       tenantId,
-      true
+      includeTarget,
+      budget
     )
-    return populated ?? entry
+    const result = populated ?? entry
+    if (budget.truncated) {
+      return { ...result, populateTruncated: true } as PopulatedEntry
+    }
+    return result
   }
-  return relationsResolver.populate(db, entry, fieldNames, 1, maxDepth, new Set(), tenantId, true)
+  return relationsResolver.populate(db, entry, fieldNames, 1, maxDepth, new Set(), tenantId, includeTarget)
 }
 
 function isEntryVisibleAtRequestTime(
@@ -128,7 +154,15 @@ function isEntryVisibleAtRequestTime(
   },
   nowIso: string
 ): boolean {
-  if (entry.status === 'draft' || entry.status === 'archived') {
+  if (!(publicEntryStatuses as readonly string[]).includes(entry.status)) {
+    return false
+  }
+
+  // Mirrors buildPublicVisibilityConditions (entries/visibility.ts): a
+  // 'scheduled' row with no publishAt has no window to be due against, and
+  // the admin REST PUT can produce that state. publishAt && alone would let
+  // it through, desynchronising this copy from the SQL predicate that hides it.
+  if (entry.status === 'scheduled' && !entry.publishAt) {
     return false
   }
 
@@ -172,10 +206,11 @@ async function populateEntryForSnapshot(
   db: Database,
   entry: EntryRow,
   queryPattern: { populate?: string[]; depth?: number } | undefined,
-  tenantId: string | undefined
+  tenantId: string | undefined,
+  includeTarget: RelationTargetFilter
 ): Promise<PopulatedEntry> {
   if (!queryPattern) {
-    return populateSingleEntry(db, entry, [], 2, tenantId)
+    return populateSingleEntry(db, entry, [], 2, tenantId, includeTarget)
   }
 
   const requestedFields = queryPattern.populate ?? []
@@ -186,7 +221,7 @@ async function populateEntryForSnapshot(
   const maxDepth = Math.min(Math.max(queryPattern.depth ?? 1, 1), 3)
   const relationFields =
     requestedFields.length === 1 && requestedFields[0] === '*' ? [] : requestedFields
-  return populateSingleEntry(db, entry, relationFields, maxDepth, tenantId)
+  return populateSingleEntry(db, entry, relationFields, maxDepth, tenantId, includeTarget)
 }
 
 export const snapshotService = {
@@ -228,14 +263,24 @@ export const snapshotService = {
       return null
     }
 
-    const { rows: visibleEntries } = await entriesRepository.findVisibleByCollection(db, {
-      collectionId: collectionData.id,
-      page: Math.max(1, pagination?.page ?? 1),
-      perPage: Math.min(100, Math.max(1, pagination?.perPage ?? 20)),
-      skipCount: true,
-      ...queryOptions,
-    })
+    const { rows: visibleEntries, total: matchingTotal } =
+      await entriesRepository.findVisibleByCollection(db, {
+        collectionId: collectionData.id,
+        page: Math.max(1, pagination?.page ?? 1),
+        perPage: Math.min(100, Math.max(1, pagination?.perPage ?? 20)),
+        ...queryOptions,
+      })
 
+    const listNow = new Date().toISOString()
+    const relationState = { hasRelationTargets: false }
+    const includeTarget = (target: EntryRow) => {
+      relationState.hasRelationTargets = true
+      return isEntryVisibleAtRequestTime(target, listNow)
+    }
+    const populateBudget = newPopulateBudget(
+      PUBLIC_POPULATE_MAX_RELATION_STATEMENTS,
+      PUBLIC_POPULATE_MAX_RELATION_ROWS
+    )
     const populatedEntries =
       typeof relationsResolver.populateMany === 'function'
         ? await relationsResolver.populateMany(
@@ -246,13 +291,19 @@ export const snapshotService = {
             1,
             new Set(),
             tenantId,
-            true
+            includeTarget,
+            populateBudget
           )
         : await Promise.all(
             visibleEntries.map((entry) =>
-              relationsResolver.populate(db, entry, [], 1, 1, new Set(), tenantId, true)
+              relationsResolver.populate(db, entry, [], 1, 1, new Set(), tenantId, includeTarget)
             )
           )
+
+    // R27 P2: a budget-degraded list must not be KV-cached as complete —
+      // force the no-store marker path and stamp the truncation flag.
+      const populateTruncated = populateBudget.truncated
+    if (populateTruncated) relationState.hasRelationTargets = true
 
     const localeFieldIndex = buildLocaleFieldIndex(collectionData.fields)
     const processedEntries = populatedEntries.map((populated) => {
@@ -284,8 +335,11 @@ export const snapshotService = {
       locale,
       entries: processedEntries,
       generatedAt: new Date().toISOString(),
-      total: processedEntries.length,
+      // R37 P2-13: matching count, not page length (was skipCount).
+      total: matchingTotal >= 0 ? matchingTotal : processedEntries.length,
       ...(tenantId && { tenantId }),
+      ...(relationState.hasRelationTargets && { hasRelationTargets: true as const }),
+      ...(populateTruncated && { populateTruncated: true as const }),
     }
   },
 
@@ -316,11 +370,22 @@ export const snapshotService = {
       return null
     }
 
-    if (!isEntryVisibleAtRequestTime(entry, new Date().toISOString())) {
+    const now = new Date().toISOString()
+    if (!isEntryVisibleAtRequestTime(entry, now)) {
       return null
     }
 
-    const populated = await populateEntryForSnapshot(db, entry, queryPattern, tenantId)
+    // MAIN parity: predicate pins one request-time `now` for the whole
+    // populate and records whether any relation target was included.
+    const relationState = { hasRelationTargets: false }
+    const includeTarget = (target: EntryRow) => {
+      relationState.hasRelationTargets = true
+      return isEntryVisibleAtRequestTime(target, now)
+    }
+
+    const populated = await populateEntryForSnapshot(db, entry, queryPattern, tenantId, includeTarget)
+    const populateTruncated = populated.populateTruncated === true
+    if (populateTruncated) relationState.hasRelationTargets = true
 
     const flattenedData = flattenLocaleFields(
       populated.data,
@@ -346,6 +411,8 @@ export const snapshotService = {
       },
       generatedAt: new Date().toISOString(),
       ...(tenantId && { tenantId }),
+      ...(relationState.hasRelationTargets && { hasRelationTargets: true as const }),
+      ...(populateTruncated && { populateTruncated: true as const }),
     }
   },
 
@@ -357,9 +424,8 @@ export const snapshotService = {
   ): string[] {
     const tags = [`collection:${collectionId}`]
 
-    if (options?.collectionSlug) {
-      tags.push(`collection:${options.collectionSlug}`)
-    }
+    // R14 P1-20: no unscoped slug tag in the purge index (cross-tenant
+    // eviction); the id tag + tenant-scoped slug tag below remain.
 
     if (options?.tenantId) {
       tags.push(`t:${options.tenantId}:c:${collectionId}`)
@@ -391,18 +457,33 @@ export const snapshotService = {
       createdAt: now,
     }))
     if (rows.length === 0) return
-    // Tag set is a deterministic function of the snapshot key, so the old
-    // DELETE+INSERT rewrite re-wrote identical rows on every snapshot miss.
-    // Insert-or-ignore against the unique (tag, snapshotKey) index: steady
-    // state writes 0 rows, swept rows heal, stale tags only over-purge.
-    await db.insert(cacheTags).values(rows).onConflictDoNothing()
+    // R20 P2-21 (SAAS pattern): DELETE+INSERT refreshes createdAt on
+    // every re-store. Insert-or-ignore kept first-seen timestamps, so
+    // hot tags aged past the 24h sweep and vanished while still being
+    // re-stored. (PUBLIC has no unique (tag, snapshotKey) backstop
+    // yet — owner-gated OG-A migration.)
+    const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
+    const deleteBuilder = db.delete(cacheTags).where(eq(cacheTags.snapshotKey, snapshotKey))
+    const insertBuilder = db.insert(cacheTags).values(rows)
+    if (hasBatch) {
+      await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch([
+        deleteBuilder,
+        insertBuilder,
+      ])
+      return
+    }
+    await deleteBuilder
+    await insertBuilder
   },
 
   async getSnapshotKeysByTag(db: Database, tag: string): Promise<string[]> {
+    // R21 P3-24: DISTINCT in SQL (multi-tag path parity) — duplicate rows
+    // must not consume the key budget before the JS dedupe sees them.
     const rows = await db
-      .select({ snapshotKey: cacheTags.snapshotKey })
+      .selectDistinct({ snapshotKey: cacheTags.snapshotKey })
       .from(cacheTags)
       .where(eq(cacheTags.tag, tag))
+      .orderBy(cacheTags.snapshotKey)
       .limit(CACHE_TAG_PURGE_INDEX_MAX_KEYS + 1)
 
     if (rows.length > CACHE_TAG_PURGE_INDEX_MAX_KEYS) {
@@ -415,7 +496,20 @@ export const snapshotService = {
   },
 
   async getSnapshotKeysByTags(db: Database, tags: string[]): Promise<string[]> {
-    if (tags.length === 0) return []
+    const result = await snapshotService.getSnapshotKeysForPurge(db, tags)
+    return result.keys
+  },
+
+  /**
+   * Bounded purge-index read that REPORTS overflow (MAIN parity). A capped
+   * read left unseen keys at their old version counter; reporting it complete
+   * would disguise "could not do the work" as "nothing to do".
+   */
+  async getSnapshotKeysForPurge(
+    db: Database,
+    tags: string[]
+  ): Promise<{ keys: string[]; truncated: boolean }> {
+    if (tags.length === 0) return { keys: [], truncated: false }
     const uniqueKeys = new Set<string>()
     let scanned = 0
     let truncated = false
@@ -444,7 +538,7 @@ export const snapshotService = {
       if (scanned > scannedBudget) break
     }
     if (truncated) warnPurgeReadTruncated(tags.length, uniqueKeys.size, scanned)
-    return Array.from(uniqueKeys)
+    return { keys: Array.from(uniqueKeys), truncated }
   },
 }
 

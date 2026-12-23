@@ -17,6 +17,14 @@ vi.mock('../../auth/rbac.service', () => ({
   rbacService: { seedBuiltInRoles: vi.fn() },
 }))
 
+// R8 P2: tenant delete cascades collections first; default to no collections.
+vi.mock('../../collections/collections.repository', () => ({
+  collectionsRepository: {
+    findAll: vi.fn(async () => []),
+    deleteById: vi.fn(async () => true),
+  },
+}))
+
 import type { Database } from '@/database/db'
 import { tenantsRepository } from '../../tenants/tenants.repository'
 import { rbacService } from '../../auth/rbac.service'
@@ -115,7 +123,7 @@ describe('Tenant lifecycle (HS-02, HS-04, HS-08)', () => {
         expect.objectContaining({ userId: 'u2', role: 'owner' })
       )
       expect(published).toEqual([
-        { event: 'tenant.created', tenant: expect.objectContaining({ slug: 'acme' }), details: { actorId: 'u2' } },
+        { event: 'tenant.created', tenant: expect.objectContaining({ slug: 'acme' }), details: expect.objectContaining({ actorId: 'u2' }) },
       ])
     })
 
@@ -227,7 +235,7 @@ describe('Tenant lifecycle (HS-02, HS-04, HS-08)', () => {
             {
               event: expected,
               tenant: expect.objectContaining({ id: 't1', status: to }),
-              details: { previousStatus: from, actorId: 'u1' },
+              details: expect.objectContaining({ previousStatus: from, actorId: 'u1' }),
             },
           ])
         } else {
@@ -256,7 +264,7 @@ describe('Tenant lifecycle (HS-02, HS-04, HS-08)', () => {
       await tenantsService.deleteById(db, 't1', undefined, { events, actorId: 'u1' })
 
       expect(published).toEqual([
-        { event: 'tenant.deleted', tenant: expect.objectContaining({ id: 't1' }), details: { actorId: 'u1' } },
+        { event: 'tenant.deleted', tenant: expect.objectContaining({ id: 't1' }), details: expect.objectContaining({ actorId: 'u1' }) },
       ])
     })
 

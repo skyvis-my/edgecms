@@ -111,17 +111,17 @@ describe('tenant states (HS-04)', () => {
         ['POST', AI],
         ['POST', SYNC],
       ] as const) {
-        expect(await call(method, path)).toEqual({ status: 403, code: 'TENANT_SUSPENDED' })
+        expect(await call(method, path)).toEqual({ status: 403, code: 'FORBIDDEN' })
       }
     })
 
     it('blocks anonymous admin requests too', async () => {
-      expect(await call('POST', MCP)).toEqual({ status: 403, code: 'TENANT_SUSPENDED' })
+      expect(await call('POST', MCP)).toEqual({ status: 403, code: 'FORBIDDEN' })
     })
 
     it('blocks draft preview token issuance', async () => {
       mockGetSession.mockResolvedValue(member)
-      expect(await call('POST', PREVIEW_TOKEN)).toEqual({ status: 403, code: 'TENANT_SUSPENDED' })
+      expect(await call('POST', PREVIEW_TOKEN)).toEqual({ status: 403, code: 'FORBIDDEN' })
     })
 
     it('still rejects non-members on public reads when authenticated', async () => {
@@ -143,12 +143,12 @@ describe('tenant states (HS-04)', () => {
       })
 
       it('blocks public reads, GraphQL and admin for everyone but super-admins', async () => {
-        expect(await call('GET', PUBLIC_READ)).toEqual({ status: 403, code: 'TENANT_UNAVAILABLE' })
-        expect(await call('POST', GRAPHQL)).toEqual({ status: 403, code: 'TENANT_UNAVAILABLE' })
+        expect(await call('GET', PUBLIC_READ)).toEqual({ status: 403, code: 'FORBIDDEN' })
+        expect(await call('POST', GRAPHQL)).toEqual({ status: 403, code: 'FORBIDDEN' })
 
         mockGetSession.mockResolvedValue(member)
-        expect(await call('GET', PUBLIC_READ)).toEqual({ status: 403, code: 'TENANT_UNAVAILABLE' })
-        expect(await call('POST', ADMIN)).toEqual({ status: 403, code: 'TENANT_UNAVAILABLE' })
+        expect(await call('GET', PUBLIC_READ)).toEqual({ status: 403, code: 'FORBIDDEN' })
+        expect(await call('POST', ADMIN)).toEqual({ status: 403, code: 'FORBIDDEN' })
       })
 
       it('admits super-admins', async () => {

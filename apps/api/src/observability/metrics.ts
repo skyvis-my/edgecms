@@ -1,4 +1,3 @@
-const counters = new Map<string, number>()
 const MAX_METRIC_SERIES = 2000
 
 /** Codepoint compare: label keys are code identifiers, locale order is wasted CPU. */
@@ -27,9 +26,15 @@ export class RequestMetrics {
     const existing = this.entries.get(key)
     if (existing) {
       existing.count += 1
+      this.entries.delete(key) // PE-278: LRU refresh
+      this.entries.set(key, existing)
       return
     }
-    if (this.entries.size >= MAX_METRIC_SERIES) return
+    if (this.entries.size >= MAX_METRIC_SERIES) {
+      // PE-278: evict LRU entry instead of dropping new series forever.
+      const oldest = this.entries.keys().next().value
+      if (oldest !== undefined) this.entries.delete(oldest)
+    }
     this.entries.set(key, { name, labels: { ...labels }, count: 1 })
   }
 
@@ -122,6 +127,8 @@ export class MetricsRegistry {
     const existing = this.counters.get(key)
     if (existing !== undefined) {
       const value = existing + 1
+      // PE-278 (MAIN parity): refresh LRU position on touch.
+      this.counters.delete(key)
       this.counters.set(key, value)
       try {
         this.metricSink?.(name, labels, value)
@@ -130,11 +137,10 @@ export class MetricsRegistry {
       return
     }
     if (this.counters.size >= MAX_METRIC_SERIES) {
-      try {
-        this.metricSink?.(name, labels, 1)
-      } catch {
-      }
-      return
+      // PE-278: evict the least-recently-touched series instead of
+      // dropping every new series forever at the cap.
+      const oldest = this.counters.keys().next().value
+      if (oldest !== undefined) this.counters.delete(oldest)
     }
     this.counters.set(key, 1)
     try {
@@ -169,20 +175,13 @@ function normalizeKey(name: string, labels: Record<string, string>): string {
 }
 
 export function incrementMetric(name: string, labels: Record<string, string> = {}) {
-  const key = normalizeKey(name, labels)
-  const existing = counters.get(key)
-  if (existing === undefined && counters.size >= MAX_METRIC_SERIES) {
-    defaultMetricsRegistry.incrementWithKey(key, name, labels)
-    return
-  }
-  const value = (existing ?? 0) + 1
-  counters.set(key, value)
-  // Reuse the already-normalized key instead of re-sorting labels in the registry.
-  defaultMetricsRegistry.incrementWithKey(key, name, labels)
+  // PE-278 (MAIN parity): single store — the former module mirror froze
+  // getMetric at 0 for series the registry held past the mirror's cap.
+  defaultMetricsRegistry.incrementWithKey(normalizeKey(name, labels), name, labels)
 }
 
 export function getMetric(name: string, labels: Record<string, string> = {}): number {
-  return counters.get(normalizeKey(name, labels)) ?? 0
+  return defaultMetricsRegistry.get(name, labels)
 }
 
 export function setMetricSink(
@@ -192,7 +191,6 @@ export function setMetricSink(
 }
 
 export function resetMetrics() {
-  counters.clear()
   defaultMetricsRegistry.clear()
 }
 

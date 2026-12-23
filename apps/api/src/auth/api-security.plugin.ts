@@ -15,11 +15,12 @@ import {
 } from './authorization'
 import { parseAccessClaims, validateRequestJwt, type AccessTokenClaims } from './jwt'
 import { resolveFastPathActor, type FastPathActor } from './access-token-guard'
-import { requiresCsrf, validateCsrfToken } from './csrf.middleware'
+import { requiresCsrf, requiresCsrfForRequest, validateCsrfToken } from './csrf.middleware'
 import {
   consumeRateLimitDistributed,
   DEFAULT_RATE_LIMIT_POLICIES,
   getRateLimitCategory,
+  forwardedClientHint,
   getRateLimitKey,
   getTenantRateLimitKey,
   type RateLimitCategory,
@@ -30,14 +31,17 @@ import {
   type ActorRole,
   type ActorSessionDetails,
   type TenantActorRole,
+  asActorRole,
   resolveActorSessionDetails,
-  resolveTenantRoleForActor,
+  resolveFreshGlobalRole,
+  resolveTenantMembershipForActor,
 } from './rbac'
 import { rbacService } from './rbac.service'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from './super-admin'
 import { isSuperAdminMissingMfa, MFA_REQUIRED_CODE, MFA_REQUIRED_MESSAGE } from './mfa'
 import { createDb } from '@/database/db'
-import { hasValidMcpApiKey, TENANT_MCP_PATH } from '@/mcp/mcp-auth'
+import { usersRepository } from '@/users/users.repository'
+import { hasValidMcpApiKey, isMcpMountPath } from '@/mcp/mcp-auth'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { getRequestPathname, getRequestUrl } from '@/shared/utils/request-url'
@@ -69,6 +73,33 @@ function declaredContentLength(request: Request): number | null {
   return declared
 }
 
+/**
+ * R23 P1-01: actual-size gate on the PARSED body. Declared Content-Length
+ * is attacker-controlled — a lying small CL (or CL=0 with a stream body)
+ * previously sailed past the onRequest gates while Elysia buffered the
+ * full body and the handler ran. The parsed value is sized in
+ * onBeforeHandle (before JWT/handler): FormData uploads are skipped
+ * (their routes enforce tighter caps). Serialized length is a lower
+ * bound on wire bytes (min 1 byte/code unit), so length > cap is exact;
+ * the last-mile band measures exact UTF-8 bytes. Clone-tee wire
+ * measurement was tried and deadlocks under Bun stream teeing; true
+ * wire enforcement needs an entry-boundary transform (tracked residual).
+ */
+function parsedBodyExceedsLimit(body: unknown): boolean {
+  if (body === null || body === undefined) return false
+  if (typeof FormData !== 'undefined' && body instanceof FormData) return false
+  let serialized: string
+  try {
+    serialized = typeof body === 'string' ? body : (JSON.stringify(body) ?? '')
+  } catch {
+    return false
+  }
+  if (serialized.length > MAX_DECLARED_REQUEST_BYTES) return true
+  if (serialized.length * 3 <= MAX_DECLARED_REQUEST_BYTES) return false
+  return new TextEncoder().encode(serialized).byteLength > MAX_DECLARED_REQUEST_BYTES
+}
+
+
 function hasRequestPayload(request: Request): boolean {
   // DELETE can carry a body too; excluding it skipped the 411/413 gates (W5-01 P1).
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method.toUpperCase())) {
@@ -77,8 +108,11 @@ function hasRequestPayload(request: Request): boolean {
   const contentLength = request.headers.get('content-length')
   if (contentLength !== null) {
     const parsed = Number(contentLength)
-    if (Number.isFinite(parsed)) {
-      return parsed > 0
+    // R23 P1-01: a declared 0 must not skip the gates when a stream body
+    // is actually present (lying CL). Positive declarations count; zero
+    // falls through to the stream-presence check below.
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return true
     }
   }
   if (request.headers.has('transfer-encoding')) {
@@ -104,7 +138,10 @@ function isBootstrapAuthPath(pathname: string): boolean {
 }
 
 function isSessionAuthPath(pathname: string): boolean {
-  return pathname === '/api/me' || isBootstrapAuthPath(pathname)
+  // R21 P3-04 (MAIN parity): /api/me/tenants is a self-service identity
+  // read like /api/me — without it, requests pre-charge to the shared
+  // anonymous bucket and skip the actor charge.
+  return pathname === '/api/me' || pathname === '/api/me/tenants' || isBootstrapAuthPath(pathname)
 }
 
 function shouldResolveActorSession(pathname: string, method: string): boolean {
@@ -190,6 +227,8 @@ type TenantAccess = {
   customTenantRole?: string
 }
 
+const BUILTIN_TENANT_ROLE_NAMES = new Set(['viewer', 'member', 'editor', 'admin', 'owner'])
+
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
@@ -210,7 +249,7 @@ async function applyCorsOrigin(
 ): Promise<void> {
   const allowedOrigin = await resolveAllowedCorsOrigin(request, pathname)
   if (allowedOrigin) {
-    setCorsHeaders(headers, allowedOrigin)
+    setCorsHeaders(headers, allowedOrigin, { isPreflight: false })
   }
 }
 
@@ -220,7 +259,7 @@ function usesMcpApiKey(
   pathname: string,
   typedEnv: Env
 ): boolean {
-  return method === 'POST' && TENANT_MCP_PATH.test(pathname) && hasValidMcpApiKey(request, typedEnv)
+  return method === 'POST' && isMcpMountPath(pathname) && hasValidMcpApiKey(request, typedEnv)
 }
 
 /**
@@ -414,10 +453,11 @@ async function checkRateLimits(input: {
     input.resolveTenantRateLimit
   )
   const clientIp = input.request.headers.get('cf-connecting-ip') ?? undefined
+  const clientHint = forwardedClientHint(input.request.headers)
   const rate = input.skipCaller
     ? undefined
     : await consumeRateLimitDistributed(
-        getRateLimitKey(input.pathname, input.method, input.actorId, input.tenantSlug, clientIp),
+        getRateLimitKey(input.pathname, input.method, input.actorId, input.tenantSlug, clientIp, clientHint),
         {
           kv: input.kv,
           windowMs: policy.windowMs,
@@ -447,7 +487,7 @@ async function checkCsrf(
   method: string,
   secret: string
 ): Promise<GuardFailure | undefined> {
-  if (!requiresCsrf(pathname, method)) return undefined
+  if (!requiresCsrfForRequest(request, pathname, method)) return undefined
   if (await validateCsrfToken(request, secret)) return undefined
   return {
     status: 403,
@@ -461,7 +501,7 @@ async function lookupTenantMembership(input: {
   d1: Env['DB']
   actorId: string
   tenantSlug: string
-}): Promise<{ tenantId?: string; tenantRole?: TenantActorRole }> {
+}): Promise<{ tenantId?: string; tenantRole?: TenantActorRole; permissionRoleName?: string }> {
   let tenantPromise = getCachedTenant(input.request, input.tenantSlug)
   if (!tenantPromise) {
     tenantPromise = tenantsService
@@ -474,8 +514,9 @@ async function lookupTenantMembership(input: {
 
   let rolePromise = getCachedMembership(input.request, input.actorId, input.tenantSlug)
   if (!rolePromise) {
-    rolePromise = resolveTenantRoleForActor(input.d1, input.actorId, input.tenantSlug).then(
-      (r) => r ?? null
+    // R9 P1-07: cache the raw permission role name (custom included).
+    rolePromise = resolveTenantMembershipForActor(input.d1, input.actorId, input.tenantSlug).then(
+      (r) => r?.permissionRoleName ?? null
     )
     setCachedMembership(input.request, input.actorId, input.tenantSlug, rolePromise)
     if (tenantId) {
@@ -483,9 +524,11 @@ async function lookupTenantMembership(input: {
     }
   }
   const roleResult = await rolePromise
+  const builtin = roleResult && BUILTIN_TENANT_ROLE_NAMES.has(roleResult)
   return {
     tenantId,
-    tenantRole: roleResult ? (roleResult as TenantActorRole) : undefined,
+    tenantRole: builtin ? (roleResult as TenantActorRole) : undefined,
+    permissionRoleName: roleResult ?? undefined,
   }
 }
 
@@ -513,6 +556,10 @@ async function resolveTenantAccess(input: {
     const membership = await lookupTenantMembership({ request, db, d1, actorId, tenantSlug })
     tenantId = membership.tenantId
     tenantRole = membership.tenantRole
+    // R9 P1-07: surface non-builtin permission role names to the recheck.
+    if (membership.permissionRoleName && !BUILTIN_TENANT_ROLE_NAMES.has(membership.permissionRoleName)) {
+      customTenantRole = membership.permissionRoleName
+    }
   }
 
   return { tenantId, tenantRole, customTenantRole }
@@ -523,15 +570,24 @@ function buildAuthorizationPrincipal(input: {
   identity: ActorIdentity
   tenantRole: TenantActorRole | undefined
   superAdminEmails: string[]
+  // R9 P2-27: fresh D1 role, only read when the cookie-cached session
+  // claimed super-admin; a defined value overrides the cached claim.
+  freshUserRoleRaw?: string
+  // R16 P1: true when a privileged claim was fresh-verified this request;
+  // the fresh verdict (including failed/missing) is then authoritative.
+  freshRoleVerified?: boolean
 }): AuthorizationPrincipal {
   return {
     actorId: input.identity.actorId,
     actorRole: input.identity.actorRole,
     tenantRole: input.tenantRole,
-    isSuperAdmin:
-      input.fastActor?.isSuperAdminByToken === true ||
-      hasSuperAdminRole(input.identity.actorSessionRoleRaw) ||
-      hasSuperAdminRole(input.identity.actorUserRoleRaw),
+    // R10 P2-04 (MAIN parity): claimed-but-unverified fails closed.
+    isSuperAdmin: input.freshRoleVerified
+      ? hasSuperAdminRole(input.freshUserRoleRaw)
+      : input.fastActor?.isSuperAdminByToken === true ||
+        (input.freshUserRoleRaw !== undefined
+          ? hasSuperAdminRole(input.freshUserRoleRaw)
+          : false),
     isSuperAdminByEmail: isSuperAdminEmail(
       input.identity.actorEmail,
       input.superAdminEmails,
@@ -563,8 +619,16 @@ async function authorizeWithCustomPermissions(input: {
     return authorization
   }
 
+  // R21 P1-01 (MAIN parity): DB permissions recheck CUSTOM roles only, on
+  // both credential paths. The old session fallback to the builtin
+  // tenantRole let a legacy gate-subject row on a builtin role grant
+  // tenant-admin mutation to a session viewer while the same user via
+  // bearer was denied; MAIN final-denies builtin denies on both paths.
+  const claimedCustomRole = input.access.customTenantRole
   const roleForPerms =
-    input.access.customTenantRole ?? (!input.fastActor ? input.access.tenantRole : undefined)
+    claimedCustomRole && !BUILTIN_TENANT_ROLE_NAMES.has(claimedCustomRole)
+      ? claimedCustomRole
+      : undefined
   if (!roleForPerms) return authorization
 
   const permissionsResult = await rbacService.getEffectivePermissions(
@@ -586,15 +650,25 @@ function checkSuperAdminMfa(input: {
   fastActor: FastPathActor | undefined
   identity: ActorIdentity
   typedEnv: Env
+  // R19 P1-02 (SAAS parity): when a privileged claim was fresh-verified
+  // this request, the fresh role (failed/missing read included) is the
+  // MFA input — claimed roles let a promoted super-admin skip MFA and
+  // a demoted one get blocked for the wrong reason.
+  freshUserRoleRaw?: string
+  freshRoleVerified?: boolean
 }): GuardFailure | undefined {
   const superAdminMissingMfa = isSuperAdminMissingMfa(
     {
       email: input.identity.actorEmail,
       emailVerified: input.identity.emailVerified,
-      userRole: input.fastActor?.isSuperAdminByToken
-        ? 'superadmin'
-        : input.identity.actorUserRoleRaw,
-      sessionRole: input.identity.actorSessionRoleRaw,
+      userRole: input.freshRoleVerified
+        ? input.freshUserRoleRaw
+        : input.fastActor?.isSuperAdminByToken
+          ? 'superadmin'
+          : input.identity.actorUserRoleRaw,
+      sessionRole: input.freshRoleVerified
+        ? input.freshUserRoleRaw
+        : input.identity.actorSessionRoleRaw,
       mfaVerified: input.identity.mfaVerified,
     },
     input.typedEnv
@@ -627,11 +701,47 @@ async function checkAuthorization(input: {
     fastActor: input.fastActor,
   })
 
+  // R16 P1 (MAIN parity): R9 verified only super-admin claims; extend to
+  // every privileged claim (editor/admin) on the session path, and to
+  // fast-path claims on GLOBAL routes (tenant fast path stays zero-D1:
+  // tenantRole is rv/pv-fenced and the global claim is unused there).
+  const sessionClaimsPrivileged =
+    !input.fastActor &&
+    (input.identity.actorRole === 'editor' ||
+      input.identity.actorRole === 'admin' ||
+      hasSuperAdminRole(input.identity.actorSessionRoleRaw) ||
+      hasSuperAdminRole(input.identity.actorUserRoleRaw))
+  // R17 P1-03: super-admin token claims verify even on tenant mounts
+  // (the zero-D1 exemption covers tenantRole authority, never SA).
+  const fastSaClaim =
+    !!input.fastActor &&
+    (input.fastActor.isSuperAdminByToken === true || hasSuperAdminRole(input.fastActor.actorRole))
+  const fastClaimsPrivileged =
+    !!input.fastActor &&
+    (!input.tenantSlug || fastSaClaim) &&
+    (input.fastActor.isSuperAdminByToken === true ||
+      input.fastActor.actorRole === 'editor' ||
+      input.fastActor.actorRole === 'admin')
+  const freshRoleVerified = (sessionClaimsPrivileged || fastClaimsPrivileged) && !!input.identity.actorId
+  const freshUserRoleRaw = freshRoleVerified
+    ? await resolveFreshGlobalRole(createDb(input.typedEnv.DB), input.identity.actorId!)
+    : undefined
+  if (freshRoleVerified) {
+    if (freshUserRoleRaw !== undefined) {
+      const freshActorRole = asActorRole(freshUserRoleRaw)
+      if (freshActorRole) input.identity.actorRole = freshActorRole
+    } else {
+      input.identity.actorRole = 'viewer'
+    }
+  }
+
   const principal = buildAuthorizationPrincipal({
     fastActor: input.fastActor,
     identity: input.identity,
     tenantRole: access.tenantRole,
     superAdminEmails,
+    freshUserRoleRaw,
+    freshRoleVerified,
   })
 
   const authorization = await authorizeWithCustomPermissions({
@@ -654,7 +764,129 @@ async function checkAuthorization(input: {
     fastActor: input.fastActor,
     identity: input.identity,
     typedEnv: input.typedEnv,
+    freshUserRoleRaw,
+    freshRoleVerified,
   })
+}
+
+/**
+ * The OpenAPI document enumerates every admin and tenant route, so it is a
+ * roadmap for attackers. Served only on explicit opt-in (MAIN parity):
+ * `API_DOCS=true` in the worker env.
+ */
+function isApiDocsPath(pathname: string): boolean {
+  return pathname === '/api/docs' || pathname.startsWith('/api/docs/')
+}
+
+function apiDocsExposed(workerEnv: Partial<Env> | undefined): boolean {
+  return parseBooleanEnv(workerEnv?.API_DOCS)
+}
+
+/**
+ * R8 P1#12 (MAIN parity): Idempotency-Key replay dedup for offline
+ * httpMutations. Short-circuit runs AFTER CSRF + authorization; store
+ * runs in onAfterHandle (small JSON outcomes, 24h). Fail-open on KV trouble.
+ */
+const HTTP_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60
+const HTTP_IDEMPOTENCY_MAX_BODY_BYTES = 32 * 1024
+
+function httpIdempotencyKeyFrom(request: Request): string | null {
+  const raw = request.headers.get('idempotency-key')?.trim()
+  if (!raw || raw.length < 8 || raw.length > 128) return null
+  return /^[A-Za-z0-9._:-]+$/.test(raw) ? raw : null
+}
+
+async function httpIdempotencyScopedKey(
+  method: string,
+  pathname: string,
+  key: string,
+  actorId: string | undefined,
+  tenantSlug: string | undefined,
+  bodyDigest: string
+): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(
+      `${method}\n${pathname}\n${actorId ?? 'anon'}\n${tenantSlug ?? ''}\n${bodyDigest}\n${key}`
+    )
+  )
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+  return `httpidem:${hex}`
+}
+
+/**
+ * R20 P1-01/P2-09: scoped store keys are computed once at the replay
+ * check (post-authz, actor resolved) and stashed per Request; the
+ * global afterHandle stores only stashed keys, so replay/store key
+ * symmetry holds by construction and no unscoped key can be stored.
+ */
+const httpIdempotencyKeyStash = new WeakMap<Request, string>()
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+/**
+ * Body material for the scoped key. The raw stream is already consumed
+ * by body parsing at beforeHandle time, so JSON-like bodies digest the
+ * parsed value (Elysia caches it for the handler); other content types
+ * (raw uploads/PUTs) digest request metadata instead of touching the
+ * stream the handler still needs.
+ */
+async function httpIdempotencyBodyDigest(
+  request: Request,
+  parsedBody: unknown
+): Promise<string | null> {
+  const contentType = request.headers.get('content-type') ?? ''
+  if (
+    contentType.includes('application/json') ||
+    contentType.includes('application/x-www-form-urlencoded') ||
+    contentType.includes('text/plain')
+  ) {
+    try {
+      // R21 P2-01: hash the FULL material at any size. Collapsing >1MB
+      // bodies to their length let two distinct equal-length payloads
+      // under one key collide and replay without executing.
+      const material = JSON.stringify(parsedBody ?? null)
+      return await sha256Hex(material)
+    } catch {
+      return 'nobody'
+    }
+  }
+  // R22 P3-18: a genuinely empty body (no content-type, nothing parsed)
+  // digests the same 'null' material as JSON-empty — opting it out lost
+  // idempotency for bodyless mutations for no safety gain.
+  if (!contentType && (parsedBody === null || parsedBody === undefined)) {
+    return sha256Hex('null')
+  }
+  // R21 P2-02: non-JSON-like bodies (multipart uploads, raw PUTs) have no
+  // parsed value to digest and the stream is already consumed, so a
+  // metadata-only digest collided for distinct equal-length payloads.
+  // Returning null opts the request out of the HTTP store entirely:
+  // nothing is stashed, replayed, or stored; the handler always runs
+  // and engine-level idempotency still applies inside commands.
+  return null
+}
+
+function isStorableResponseValue(value: unknown): boolean {
+  if (value === null) return true
+  const t = typeof value
+  if (t === 'string' || t === 'number' || t === 'boolean') return true
+  if (Array.isArray(value)) return true
+  if (t === 'object') {
+    const proto = Object.getPrototypeOf(value)
+    return proto === Object.prototype || proto === null
+  }
+  return false
+}
+
+function isIdempotencyEligibleMethod(method: string): boolean {
+  return method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS'
 }
 
 export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
@@ -666,6 +898,13 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const pathname = url.pathname
       const headers = set.headers as MutableHeaders
       applyApiSecurityHeaders(headers, pathname)
+      // R26 #29: apply CORS here too — onRequest early returns (429/411/
+      // 413/415) precede the onBeforeHandle CORS application and carried
+      // no ACAO headers, so browsers surfaced opaque failures instead.
+      const allowedOrigin = await resolveAllowedCorsOrigin(request, pathname)
+      if (allowedOrigin) {
+        setCorsHeaders(headers, allowedOrigin, { isPreflight: false })
+      }
       if (hstsHeader && url.protocol === 'https:') {
         headers['Strict-Transport-Security'] = hstsHeader
       }
@@ -685,10 +924,18 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       // limit. resolveRateLimitPolicy returns the default when no tenant
       // slug/resolver applies; the production resolver is cached (30s).
       const actorlessPath = !shouldResolveActorSession(pathname, request.method)
+      // R25 A01: credential-free PAYLOAD floods on actor paths died free
+      // at the 415 gate / Elysia body-schema validation (422) — neither
+      // reaches the onBeforeHandle limiter. Payload methods carry no
+      // resolvable actor without credentials; safe methods keep the
+      // later actor-keyed charge (a shared pre-charge would merge
+      // distinct per-user buckets).
+      const payloadMethod = request.method !== 'GET' && request.method !== 'HEAD'
       if (
         shouldRateLimitRequest(pathname) &&
         request.method !== 'OPTIONS' &&
         (actorlessPath ||
+          payloadMethod ||
           request.headers.has('authorization') ||
           request.headers.has('x-edgecms-content-token') ||
           request.headers.has('x-edgecms-admin-token') ||
@@ -707,7 +954,8 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
             request.method,
             undefined,
             extractTenantSlug(pathname),
-            request.headers.get('cf-connecting-ip') ?? undefined
+            request.headers.get('cf-connecting-ip') ?? undefined,
+            forwardedClientHint(request.headers)
           ),
           {
             kv: (env as Env).CACHE,
@@ -795,9 +1043,13 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const pathname = getRequestPathname(request)
       const allowedOrigin = await resolveAllowedCorsOrigin(request, pathname)
       if (allowedOrigin) {
-        setCorsHeaders(set.headers as MutableHeaders, allowedOrigin)
+        setCorsHeaders(set.headers as MutableHeaders, allowedOrigin, { isPreflight: true })
       } else {
-        set.headers['Cache-Control'] = CORS_PREFLIGHT_CACHE_CONTROL
+        // R41 PE-119: a disallowed preflight (no CORS grants) must not
+        // be publicly cacheable — a shared cache could serve this 204
+        // to allowed origins. No-store + Vary Origin (residual of PE-3).
+        set.headers['Cache-Control'] = 'no-store'
+        set.headers['Vary'] = 'Origin'
       }
       set.status = 204
       return new Response(null, {
@@ -817,9 +1069,31 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const method = ctx.request.method
       const tenantSlug = extractTenantSlug(pathname)
       const typedEnv = env as Env
+      if (isApiDocsPath(pathname) && !apiDocsExposed(typedEnv)) {
+        ctx.set.status = 404
+        return createErrorEnvelope('NOT_FOUND', 'Not found')
+      }
       const shouldCheckAuthorization =
         !usesMcpApiKey(ctx.request, method, pathname, typedEnv) &&
         requiresAuthorizationCheck(pathname, method)
+
+      // R23 P1-01: actual-size gate on the parsed body (declared
+      // Content-Length cannot be trusted — see parsedBodyExceedsLimit).
+      if (
+        isApiRequestPath(pathname) &&
+        hasRequestPayload(ctx.request) &&
+        parsedBodyExceedsLimit((ctx as { body?: unknown }).body)
+      ) {
+        logger.warn('request_actual_size_rejected', {
+          budgetBytes: MAX_DECLARED_REQUEST_BYTES,
+          stage: 'on_before_handle',
+        })
+        ctx.set.status = 413
+        return createErrorEnvelope(
+          'PAYLOAD_TOO_LARGE',
+          `Request body exceeds ${MAX_DECLARED_REQUEST_BYTES} bytes`
+        )
+      }
 
       // This edition accepts user credentials on admin routes. Never silently
       // substitute a browser session for a hosted token or MCP key.
@@ -847,7 +1121,8 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
               method,
               undefined,
               tenantSlug,
-              ctx.request.headers.get('cf-connecting-ip') ?? undefined
+              ctx.request.headers.get('cf-connecting-ip') ?? undefined,
+              forwardedClientHint(ctx.request.headers)
             ),
             {
               kv: typedEnv.CACHE,
@@ -915,5 +1190,73 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
         shouldCheckAuthorization,
       })
       if (authorizationFailure) return rejectRequest(ctx.set, authorizationFailure)
+
+      // R8 P1#12: replay short-circuit (post-CSRF + post-authorization).
+      // R20 P1-01/P2-09: the key binds actor+tenant+body digest; the
+      // scoped key is stashed for the global afterHandle store.
+      if (shouldCheckAuthorization && isIdempotencyEligibleMethod(method)) {
+        const idemKey = httpIdempotencyKeyFrom(ctx.request)
+        if (idemKey && typedEnv.CACHE) {
+          try {
+            const bodyDigest = await httpIdempotencyBodyDigest(ctx.request, ctx.body)
+            if (bodyDigest === null) return
+            const storeKey = await httpIdempotencyScopedKey(
+              method,
+              pathname,
+              idemKey,
+              identity.actorId,
+              tenantSlug,
+              bodyDigest
+            )
+            httpIdempotencyKeyStash.set(ctx.request, storeKey)
+            const hit = await typedEnv.CACHE.get(storeKey, 'text')
+            if (hit) {
+              const parsed = JSON.parse(hit) as { status: number; body: string }
+              // Served from store: drop the stash so the afterHandle
+              // does not re-store the replayed outcome.
+              httpIdempotencyKeyStash.delete(ctx.request)
+              ctx.set.status = parsed.status
+              return JSON.parse(parsed.body)
+            }
+          } catch {
+            // Fail open: dedup trouble must never break the mutation path.
+          }
+        }
+      }
+    })
+    .onAfterHandle('global', async (rawCtx) => {
+      // R8 P1#12 / R20 P1-01: remember the outcome of headered mutations
+      // for replay. 'global' scope is required — the local hook never
+      // fired for parent-mounted routes, so the store silently never
+      // wrote; the value rides `responseValue` at global scope. Only
+      // stashed post-authz keys store (actor+tenant+body scoped), and
+      // only 2xx outcomes — a stored 4xx replayed for 24h would wedge
+      // legitimate retries (R20 P2-09). Fail open on any trouble.
+      const ctx = rawCtx as unknown as {
+        request: Request
+        responseValue: unknown
+        set: { status?: unknown }
+      }
+      try {
+        const request = ctx.request
+        const method = request.method
+        if (!isIdempotencyEligibleMethod(method)) return
+        const storeKey = httpIdempotencyKeyStash.get(request)
+        if (!storeKey) return
+        httpIdempotencyKeyStash.delete(request)
+        const typedEnv = env as Env
+        if (!typedEnv.CACHE) return
+        const status = (ctx.set.status as number | undefined) ?? 200
+        if (status < 200 || status >= 300) return
+        if (!isStorableResponseValue(ctx.responseValue)) return
+        const body = JSON.stringify(ctx.responseValue)
+        if (body === undefined) return
+        if (new TextEncoder().encode(body).byteLength > HTTP_IDEMPOTENCY_MAX_BODY_BYTES) return
+        await typedEnv.CACHE.put(storeKey, JSON.stringify({ status, body }), {
+          expirationTtl: HTTP_IDEMPOTENCY_TTL_SECONDS,
+        })
+      } catch {
+        // Fail open (see onBeforeHandle note).
+      }
     })
 }

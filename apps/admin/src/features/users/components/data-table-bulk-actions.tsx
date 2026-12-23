@@ -8,6 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { sleep } from '@/lib/utils'
 import type { User } from '../data/schema'
 import { UsersMultiDeleteDialog } from './users-multi-delete-dialog'
+import { useUsersOptional } from './users-provider'
 
 type DataTableBulkActionsProps<TData> = {
   table: Table<TData>
@@ -15,6 +16,8 @@ type DataTableBulkActionsProps<TData> = {
 
 export function DataTableBulkActions<TData>({ table }: DataTableBulkActionsProps<TData>) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const tenantScoped = useUsersOptional()?.tenantScoped ?? true
+  if (!tenantScoped) return null
   const selectedRows = table.getFilteredSelectedRowModel().rows
 
   const handleBulkStatusChange = (status: 'active' | 'inactive') => {

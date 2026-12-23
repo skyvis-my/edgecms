@@ -9,6 +9,7 @@ export function MarkdownField({
   error,
   errorId,
   disabled,
+  variant,
 }: FieldTypeProps) {
   return (
     <Textarea
@@ -20,7 +21,11 @@ export function MarkdownField({
       disabled={disabled}
       aria-invalid={!!error}
       aria-describedby={error ? errorId : undefined}
-      className='font-mono text-sm'
+      className={
+        variant === 'body'
+          ? 'border-0 bg-transparent px-0 text-base leading-7 shadow-none focus-visible:border-0 focus-visible:ring-0 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring/50 dark:bg-transparent md:text-base'
+          : 'font-mono text-sm'
+      }
     />
   )
 }

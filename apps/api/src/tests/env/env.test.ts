@@ -224,6 +224,7 @@ describe('env schema', () => {
       'CLOUDFLARE_ACCOUNT_ID',
       'EDGECMS_API_KEY',
       'MCP_API_KEY',
+      'MCP_STATIC_KEY_TENANT_ID',
     ]
 
     for (const key of expectedKeys) {

@@ -98,9 +98,9 @@ describe('retentionService', () => {
 
       expect(result.deleted).toBe(199)
       expect(result.kept).toBe(51)
-      // PUBLIC deletes in one statement (no chunk loop in this generation);
+      // R16 P45: deletes chunk at the 100-bind cap (199 -> 2 statements);
       // the loop proof is the full-history count above.
-      expect(mockDelete).toHaveBeenCalledTimes(1)
+      expect(mockDelete).toHaveBeenCalledTimes(2)
     })
 
     it('deletes versions older than 90 days', async () => {

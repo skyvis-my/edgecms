@@ -14,8 +14,13 @@ vi.mock('../../tenants/tenants.repository', () => ({
     findTenantUsers: vi.fn(),
     findTenantUsersWithDetails: vi.fn(),
     findTenantUser: vi.fn(),
+    // R7 P1: invite resolution echoes the identifier (id-or-email -> id).
+    findUserIdByIdOrEmail: vi.fn(async (_db: unknown, value: string) => value),
     addUserToTenant: vi.fn(),
     removeUserFromTenant: vi.fn(),
+    // R13 P1-4 defaults: existing member is not the sole owner.
+    findMembershipRoleByTenantId: vi.fn(async () => 'editor'),
+    countTenantOwners: vi.fn(async () => 2),
     updateUserRole: vi.fn(),
     getResources: vi.fn(),
     setResources: vi.fn(),
@@ -47,6 +52,7 @@ const mockRepo = tenantsRepository as unknown as {
   findTenantUsers: ReturnType<typeof vi.fn>
   findTenantUsersWithDetails: ReturnType<typeof vi.fn>
   findTenantUser: ReturnType<typeof vi.fn>
+  findUserIdByIdOrEmail: ReturnType<typeof vi.fn>
   addUserToTenant: ReturnType<typeof vi.fn>
   removeUserFromTenant: ReturnType<typeof vi.fn>
   updateUserRole: ReturnType<typeof vi.fn>
@@ -537,7 +543,7 @@ describe('TenantsService', () => {
         role: 'invalid-role',
       })
 
-      expectValidationError(result, 'owner, admin, member')
+      expectValidationError(result, 'owner, admin, editor, member, viewer')
     })
 
     it('rejects duplicate membership', async () => {
@@ -659,7 +665,7 @@ describe('TenantsService', () => {
     it('rejects invalid role', async () => {
       const result = await tenantsService.updateUserRole(db, 'test-id', 'user-id', 'superadmin')
 
-      expectValidationError(result, 'owner, admin, member')
+      expectValidationError(result, 'owner, admin, editor, member, viewer')
     })
 
     it('returns NOT_FOUND when user is not a member', async () => {

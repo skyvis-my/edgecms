@@ -15,9 +15,9 @@ afterEach(() => {
 })
 
 describe('parseSignupPolicy', () => {
-  it('defaults to open so existing deployments keep working', () => {
-    expect(parseSignupPolicy(undefined)).toBe('open')
-    expect(parseSignupPolicy('  ')).toBe('open')
+  it('defaults to invite-only on PUBLIC so an unset policy fails closed', () => {
+    expect(parseSignupPolicy(undefined)).toBe('invite-only')
+    expect(parseSignupPolicy('  ')).toBe('invite-only')
   })
 
   it('accepts the three policies case-insensitively', () => {
@@ -39,8 +39,16 @@ describe('validateAuthPolicyEnv', () => {
 
   it('accepts valid values', () => {
     expect(() =>
-      validateAuthPolicyEnv({ SIGNUP_POLICY: 'invite-only', AUTH_EMAIL_SENDER: 'console' })
+      validateAuthPolicyEnv({
+        SIGNUP_POLICY: 'invite-only',
+        AUTH_EMAIL_SENDER: 'console',
+        ENVIRONMENT: 'development',
+      })
     ).not.toThrow()
+    // R11 P2-23 (MAIN parity): console sender outside dev is rejected.
+    expect(() =>
+      validateAuthPolicyEnv({ SIGNUP_POLICY: 'invite-only', AUTH_EMAIL_SENDER: 'console' })
+    ).toThrow()
   })
 })
 
@@ -58,7 +66,7 @@ describe('resolveAuthPolicies', () => {
 
   it('keeps historical behavior with no configuration', () => {
     expect(resolveAuthPolicies({})).toEqual({
-      signupPolicy: 'open',
+      signupPolicy: 'invite-only',
       emailSender: undefined,
       requireMfaForSuperAdmins: false,
     })
@@ -85,7 +93,7 @@ describe('createConsoleEmailSender', () => {
       subject: 'Hi',
       text: 'link',
     })
-    expect(lines).toEqual([{ to: 'a@example.com', subject: 'Hi', text: 'link' }])
+    expect(lines).toEqual([{ to: 'a@example.com', subject: 'Hi' }])
   })
 })
 

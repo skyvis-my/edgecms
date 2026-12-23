@@ -96,6 +96,7 @@ describe('webhooks api hooks', () => {
           payload: {
             method: 'PUT',
             path: '/admin/webhooks/w1',
+            idempotencyKey: expect.any(String),
             body: { enabled: false },
           },
         }),

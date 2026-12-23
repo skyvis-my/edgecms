@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { edenGet } from '@/lib/eden-client'
+import { edenGet, edenPost } from '@/lib/eden-client'
 import { logger } from '@/lib/logger'
 import { useTenantStore } from '@/stores/tenant-store'
 import { EDGECMS_PREVIEW_READY_TYPE, sendDraftPreviewUpdate } from '@edgecms/client'
@@ -41,7 +41,9 @@ export function getPreviewTargetOrigin(rawUrl: string, allowedOrigins?: string[]
   try {
     const url = new URL(rawUrl, getWindowOrigin())
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-    if (allowedOrigins && allowedOrigins.length > 0 && !allowedOrigins.includes(url.origin)) {
+    // R6 P1 (MAIN parity): an explicitly supplied but EMPTY allowlist
+    // (tenant config unavailable) must fail closed, never any-origin.
+    if (allowedOrigins !== undefined && !allowedOrigins.includes(url.origin)) {
       return null
     }
     return url.origin
@@ -64,13 +66,18 @@ export function collectTenantPreviewOrigins(tenant: TenantPreviewConfig | undefi
   const origins: string[] = []
   for (const candidate of [tenant.targetUrl, tenant.corsOrigin]) {
     if (typeof candidate !== 'string' || !candidate) continue
-    try {
-      const parsed = new URL(candidate)
-      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin !== 'null') {
-        if (!origins.includes(parsed.origin)) origins.push(parsed.origin)
+    // corsOrigin is a comma-separated list; parse each entry.
+    for (const part of candidate.split(',')) {
+      const single = part.trim()
+      if (!single) continue
+      try {
+        const parsed = new URL(single)
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin !== 'null') {
+          if (!origins.includes(parsed.origin)) origins.push(parsed.origin)
+        }
+      } catch {
+        // Not a URL (for example "*"): contributes no allowed origin.
       }
-    } catch {
-      // Not a URL (for example "*"): contributes no allowed origin.
     }
   }
   return origins
@@ -121,7 +128,7 @@ export function useEntryDraftPreview(args: {
   const tenantPreviewConfig = useQuery({
     queryKey: ['tenant-preview-config', tenantSlug],
     queryFn: ({ signal }) =>
-      edenGet<TenantPreviewConfig>(`/admin/tenants/${encodeURIComponent(tenantSlug)}`, { signal }),
+      edenGet<TenantPreviewConfig>(`/admin/tenants/${encodeURIComponent(tenantSlug)}/preview-origins`, { signal }),
     enabled: showLivePreview && !!tenantSlug && tenantSlug !== 'default',
     staleTime: 5 * 60 * 1000,
     retry: false,
@@ -130,36 +137,43 @@ export function useEntryDraftPreview(args: {
     () => collectTenantPreviewOrigins(tenantPreviewConfig.data),
     [tenantPreviewConfig.data]
   )
+  // R6 P1 (MAIN parity): real tenants fail closed on empty origins; the
+  // synthetic 'default' tenant (no config route) keeps any-origin.
+  const previewAllowedOrigins =
+    tenantSlug && tenantSlug !== 'default' ? tenantPreviewOrigins : undefined
 
   const fetchPreviewToken = useCallback(async () => {
     if (!tenantSlug) return
-    const mintedOrigin = getPreviewTargetOrigin(previewTargetUrl, tenantPreviewOrigins)
+    let allowedOrigins = previewAllowedOrigins
+    if (tenantSlug && tenantSlug !== 'default' && !tenantPreviewConfig.isSuccess) {
+      const fresh = await tenantPreviewConfig.refetch().catch(() => null)
+      if (fresh?.data) allowedOrigins = collectTenantPreviewOrigins(fresh.data)
+    }
+    const mintedOrigin = getPreviewTargetOrigin(previewTargetUrl, allowedOrigins)
     if (!mintedOrigin) {
       logger.warn('Preview target URL must be a valid http(s) URL on the tenant front-end')
       return
     }
     try {
-      const res = await fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/public/preview-token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      // Shared client supplies the CSRF header the mint route requires;
+      // a raw fetch fails the CSRF gate silently (MAIN parity).
+      const data = await edenPost<{ token: string }>(
+        `/tenants/${encodeURIComponent(tenantSlug)}/public/preview-token`,
+        {
           tenantSlug,
           entrySlug: getSlugValue() || entry?.slug || 'draft-entry',
           entryId: entry?.id,
           collectionSlug,
           previewUrl: previewTargetUrl,
           ttlSeconds: PREVIEW_TOKEN_TTL_SECONDS,
-        }),
-      })
-      if (res.ok) {
-        const data = (await res.json()) as { token: string }
-        setPreviewToken(data.token)
-        setPreviewMintedOrigin(mintedOrigin)
-      }
+        }
+      )
+      setPreviewToken(data.token)
+      setPreviewMintedOrigin(mintedOrigin)
     } catch (err) {
       logger.warn('Failed to fetch preview token', err)
     }
-  }, [tenantSlug, getSlugValue, entry?.slug, entry?.id, collectionSlug, previewTargetUrl, tenantPreviewOrigins])
+  }, [tenantSlug, getSlugValue, entry?.slug, entry?.id, collectionSlug, previewTargetUrl, previewAllowedOrigins, tenantPreviewConfig])
 
   const toggleLivePreview = () => {
     setShowLivePreview((prev) => {
@@ -186,7 +200,7 @@ export function useEntryDraftPreview(args: {
   // Delivery is pinned twice over: the target must be an origin the tenant owns,
   // and it must still be the origin the token was minted for.
   const previewOrigin = useMemo(() => {
-    const current = getPreviewTargetOrigin(previewTargetUrl, tenantPreviewOrigins)
+    const current = getPreviewTargetOrigin(previewTargetUrl, previewAllowedOrigins)
     if (!current) return null
     if (previewToken && previewMintedOrigin !== current) return null
     return current

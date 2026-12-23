@@ -3,9 +3,12 @@ import { toast } from 'sonner'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
 import type { CommandResult } from '@/features/commands/use-execute-command'
 import { edenGet, edenPatch, edenPost, edenPostMultipart } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 
-type AiCommandRequest = {
-  prompt: string
+export type AiCommandRequest = {
+  prompt?: string
+  // Reviewed-plan replay: execute exactly the previewed commands, no re-prompt.
+  previewReceipt?: string
   context?: {
     collectionSlug?: string
     entryId?: string
@@ -17,6 +20,8 @@ export type AiCommandResponse = {
   commands: CommandEnvelope[]
   explanation: string
   results?: CommandResult[]
+  previewReceipt?: string
+  status?: string
 }
 
 export type AiWorkflowStep = {
@@ -26,12 +31,20 @@ export type AiWorkflowStep = {
 }
 
 export function useAiCommand() {
+  const client = useQueryClient()
   return useMutation({
     mutationFn: async (request: AiCommandRequest): Promise<AiCommandResponse> => {
       return edenPost<AiCommandResponse>('/admin/ai/command', request)
     },
     onError: (error: Error) => {
       toast.error(`AI command failed: ${error.message}`)
+    },
+    // R21 P2-34: an executed AI plan mutates entries — invalidate the
+    // tenant-scoped entries queries or the list serves stale rows.
+    onSettled: (_data, _error, request) => {
+      if (request.dryRun === false) {
+        void client.invalidateQueries({ queryKey: currentTenantQueryKey('entries') })
+      }
     },
   })
 }
@@ -125,9 +138,9 @@ export function useUploadImportSource() {
       if (request.file) {
         const form = new FormData()
         form.append('file', request.file)
-        return edenPostMultipart(`/admin/ai/import-batches/${request.batchId}/sources`, form)
+        return edenPostMultipart(`/admin/ai/import-batches/${encodeURIComponent(request.batchId)}/sources`, form)
       }
-      return edenPost(`/admin/ai/import-batches/${request.batchId}/sources`, {
+      return edenPost(`/admin/ai/import-batches/${encodeURIComponent(request.batchId)}/sources`, {
         kind: 'text',
         text: request.text ?? '',
       })
@@ -143,7 +156,7 @@ export function useAnalyzeImportBatch() {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async (batchId: string): Promise<{ suggestionSetId: string; status: string }> =>
-      edenPost(`/admin/ai/import-batches/${batchId}/analyze`, {}),
+      edenPost(`/admin/ai/import-batches/${encodeURIComponent(batchId)}/analyze`, {}),
     onSuccess: (_data, batchId) => {
       queryClient.invalidateQueries({ queryKey: ['ai-import-batch', batchId] })
     },
@@ -156,7 +169,7 @@ export function useImportBatch(batchId?: string) {
     queryKey: ['ai-import-batch', batchId],
     queryFn: async ({ signal }): Promise<AiImportBatchDetail> => {
       if (!batchId) throw new Error('Batch id is required')
-      return edenGet(`/admin/ai/import-batches/${batchId}`, { signal })
+      return edenGet(`/admin/ai/import-batches/${encodeURIComponent(batchId)}`, { signal })
     },
     enabled: Boolean(batchId),
   })
@@ -171,7 +184,7 @@ export function useUpdateSuggestion() {
       status?: 'pending' | 'accepted' | 'rejected'
       editedValue?: unknown
     }): Promise<{ suggestion: AiSuggestion }> =>
-      edenPatch(`/admin/ai/suggestions/${request.suggestionId}`, {
+      edenPatch(`/admin/ai/suggestions/${encodeURIComponent(request.suggestionId)}`, {
         status: request.status,
         editedValue: request.editedValue,
       }),
@@ -188,7 +201,7 @@ export function useDryRunSuggestionSet() {
     mutationFn: async (request: {
       suggestionSetId: string
       batchId: string
-    }): Promise<AiImportDryRunResponse> => edenPost(`/admin/ai/suggestion-sets/${request.suggestionSetId}/dry-run`, {}),
+    }): Promise<AiImportDryRunResponse> => edenPost(`/admin/ai/suggestion-sets/${encodeURIComponent(request.suggestionSetId)}/dry-run`, {}),
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['ai-import-batch', variables.batchId] })
     },
@@ -204,7 +217,7 @@ export function useApplySuggestionSet() {
       batchId: string
       dryRunHash: string
     }): Promise<{ status: string; commandResults: CommandResult[] }> =>
-      edenPost(`/admin/ai/suggestion-sets/${request.suggestionSetId}/apply`, {
+      edenPost(`/admin/ai/suggestion-sets/${encodeURIComponent(request.suggestionSetId)}/apply`, {
         dryRunHash: request.dryRunHash,
       }),
     onSuccess: (_data, variables) => {

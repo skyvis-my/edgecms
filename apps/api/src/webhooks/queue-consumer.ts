@@ -1,10 +1,13 @@
+import { recordDeadDelivery } from './dead-letter.repository'
+import { webhooksRepository } from './webhooks.repository'
 
 import { deliveryCacheKey, deliveryColumns, prefetchDeliveryRows, type DeliveryRow } from './delivery-state'
 import { drizzle } from 'drizzle-orm/d1'
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne } from 'drizzle-orm'
 import { webhooks, webhookDeliveries } from '@/database/schema/webhooks.schema'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { createTraceparentHeader } from '@/observability/tracing'
 import {
   canDeliver,
@@ -42,7 +45,21 @@ async function runWithConcurrency<T>(
   fn: (item: T) => Promise<void>
 ) {
   for (let i = 0; i < items.length; i += concurrency) {
-    await Promise.all(items.slice(i, i + concurrency).map((item) => fn(item)))
+    // Per-message isolation (MAIN parity): one poison message rejecting must
+    // not abort its chunk mates (Promise.all rejects fast and strands
+    // in-flight siblings unawaited). Settle every item, log rejections with
+    // the item index, and let the platform redeliver only the unacked ones.
+    const settled = await Promise.allSettled(
+      items.slice(i, i + concurrency).map((item) => fn(item))
+    )
+    settled.forEach((outcome, offset) => {
+      if (outcome.status === 'rejected') {
+        logger.error('webhook_queue_message_processing_rejected', {
+          index: i + offset,
+          error: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+        })
+      }
+    })
   }
 }
 
@@ -76,22 +93,21 @@ async function findExistingDelivery(
   eventId: string,
   webhookId: string
 ): Promise<DeliveryRow | undefined> {
-  try {
-    const chain = orm
-      .select(deliveryColumns)
-      .from(webhookDeliveries)
-      .where(and(eq(webhookDeliveries.eventId, eventId), eq(webhookDeliveries.webhookId, webhookId)))
-      .limit(1) as unknown as {
-      all?: () => Promise<DeliveryRow[]>
-    } & PromiseLike<DeliveryRow[]>
-    const rows = typeof chain.all === 'function' ? await chain.all() : await chain
-    const row = rows[0]
-    // A row whose ids do not match the WHERE is not this delivery row
-    // (defends against drivers/fakes that ignore the predicate).
-    return row && row.eventId === eventId && row.webhookId === webhookId ? row : undefined
-  } catch {
-    return undefined
-  }
+  // R14 P1-22 (MAIN parity): loader failures must propagate to the retry
+  // gate — swallowing them here reads as "no such delivery" and bypasses
+  // the already-delivered check, duplicate-POSTing on D1 recovery.
+  const chain = orm
+    .select(deliveryColumns)
+    .from(webhookDeliveries)
+    .where(and(eq(webhookDeliveries.eventId, eventId), eq(webhookDeliveries.webhookId, webhookId)))
+    .limit(1) as unknown as {
+    all?: () => Promise<DeliveryRow[]>
+  } & PromiseLike<DeliveryRow[]>
+  const rows = typeof chain.all === 'function' ? await chain.all() : await chain
+  const row = rows[0]
+  // A row whose ids do not match the WHERE is not this delivery row
+  // (defends against drivers/fakes that ignore the predicate).
+  return row && row.eventId === eventId && row.webhookId === webhookId ? row : undefined
 }
 
 async function recordDelivery(
@@ -125,10 +141,15 @@ async function recordDelivery(
       run?: () => Promise<unknown>
     } & PromiseLike<unknown>
     if (chain && typeof chain.where === 'function') {
+      // R43 PE-221: never overwrite a delivered row — a concurrent
+      // attempt may have succeeded after this attempt's snapshot; the
+      // poison-terminal 'failed' write must not clobber it (and the
+      // caller must not emit a duplicate dead-letter for it).
       await chain.where(
         and(
           eq(webhookDeliveries.eventId, values.eventId),
-          eq(webhookDeliveries.webhookId, values.webhookId)
+          eq(webhookDeliveries.webhookId, values.webhookId),
+          ne(webhookDeliveries.status, 'delivered')
         )
       )
       return
@@ -293,10 +314,17 @@ function buildOutboundTraceHeaders(message: WebhookQueueMessage): Record<string,
   const originCandidate = (message.originRequestId ?? '').trim()
   const originRequestId =
     originCandidate && originCandidate.length <= 64 ? originCandidate : undefined
-  if (!correlationId && !originRequestId) return {}
-  const headers: Record<string, string> = {}
+  // PE-260 (MAIN parity): every attempt carries a distinct delivery id
+  // so receivers can tell retries apart even when the producer supplied
+  // no correlation id (previously this path returned {} entirely).
+  const deliveryAttemptId = crypto.randomUUID()
+  const headers: Record<string, string> = {
+    'x-webhook-delivery-id': deliveryAttemptId,
+  }
   if (correlationId) headers['x-request-id'] = correlationId
-  headers['traceparent'] = createTraceparentHeader(originRequestId ?? correlationId!)
+  headers['traceparent'] = createTraceparentHeader(
+    originRequestId ?? correlationId ?? deliveryAttemptId
+  )
   if (originRequestId) headers['x-edgecms-origin-request-id'] = originRequestId
   return headers
 }
@@ -397,8 +425,10 @@ type QueueContext = {
   loadExistingDelivery: (eventId: string, webhookId: string) => Promise<DeliveryRow | undefined>
 }
 
+type ValidationDropReason = 'malformed_scope' | 'scope_mismatch' | 'invalid_destination'
+
 type DeliveryPlan =
-  | { outcome: 'drop' }
+  | { outcome: 'drop'; reason?: ValidationDropReason; detail?: string; webhookPresent: boolean }
   | { outcome: 'deliver'; effective: WebhookQueueMessage }
 
 function createWebhookLoader(
@@ -408,20 +438,21 @@ function createWebhookLoader(
   return (webhookId) => {
     let pending = cache.get(webhookId)
     if (!pending) {
+      // R14 P1-22 (MAIN parity): load failures propagate to the retry gate
+      // (never a scope-mismatch drop), and failed loads are not cached.
       pending = (async () => {
-        try {
-          const rows = await orm
-            .select()
-            .from(webhooks)
-            .where(eq(webhooks.id, webhookId))
-            .limit(1)
-            .all()
-          return rows[0]
-        } catch {
-          return undefined
-        }
+        const rows = await orm
+          .select()
+          .from(webhooks)
+          .where(eq(webhooks.id, webhookId))
+          .limit(1)
+          .all()
+        return rows[0]
       })()
       cache.set(webhookId, pending)
+      pending.catch(() => {
+        if (cache.get(webhookId) === pending) cache.delete(webhookId)
+      })
     }
     return pending
   }
@@ -437,6 +468,10 @@ function createDeliveryLoader(
     if (!pending) {
       pending = findExistingDelivery(orm, eventId, webhookId)
       cache.set(key, pending)
+      // R14 P1-22: never cache a failed load — the retry must re-read.
+      pending.catch(() => {
+        if (cache.get(key) === pending) cache.delete(key)
+      })
     }
     return pending
   }
@@ -481,7 +516,12 @@ async function planDelivery(
       eventType: message.eventPayload.event,
       messageTenantId: message.tenantId,
     })
-    return { outcome: 'drop' }
+    return {
+      outcome: 'drop',
+      reason: 'malformed_scope',
+      detail: 'Malformed event tenant scope',
+      webhookPresent: !!webhook,
+    }
   }
 
   if (!webhook || webhook.enabled !== true || !canDeliver(webhook.tenantId, eventScope)) {
@@ -493,7 +533,12 @@ async function planDelivery(
       resolvedEventScope: eventScope,
       webhookTenantId: webhook?.tenantId ?? null,
     })
-    return { outcome: 'drop' }
+    return {
+      outcome: 'drop',
+      reason: 'scope_mismatch',
+      detail: 'Webhook scope mismatch or disabled webhook',
+      webhookPresent: !!webhook,
+    }
   }
 
   const destinationValidation = validateWebhookDestination(
@@ -506,7 +551,12 @@ async function planDelivery(
       eventId: message.eventPayload.id,
       error: destinationValidation.error,
     })
-    return { outcome: 'drop' }
+    return {
+      outcome: 'drop',
+      reason: 'invalid_destination',
+      detail: destinationValidation.error ?? 'Invalid webhook destination',
+      webhookPresent: true,
+    }
   }
 
   const existingDelivery = await ctx.loadExistingDelivery(
@@ -519,7 +569,7 @@ async function planDelivery(
       eventId: message.eventPayload.id,
       eventType: message.eventPayload.event,
     })
-    return { outcome: 'drop' }
+    return { outcome: 'drop', webhookPresent: !!webhook }
   }
 
   const effectiveMessage: WebhookQueueMessage = {
@@ -578,20 +628,32 @@ async function finalizeDelivery(
   result: DeliveryResult,
   claimValues: DeliveryValues
 ): Promise<void> {
-  const currentAttempt = (msg.attempts || 0) + 1
+  const currentAttempt = Math.max(1, msg.attempts || 1)
 
   if (result.success) {
-    await recordDeliveryOutcome(
-      ctx,
-      message,
-      buildDeliveryRow(message, result, 'delivered', currentAttempt, null),
-      claimValues
-    )
+    // R5 P2 #34 (MAIN parity): the receiver ALREADY has the event. A ledger
+    // write failure must ack-and-log, never escape to the poison catch —
+    // that redelivers and duplicate-POSTs a delivered webhook.
+    try {
+      await recordDeliveryOutcome(
+        ctx,
+        message,
+        buildDeliveryRow(message, result, 'delivered', currentAttempt, null),
+        claimValues
+      )
+    } catch (recordError) {
+      incrementMetric('webhook_delivery_record_failed_after_success_total', {})
+      logger.error('webhook_delivery_record_failed_after_success', {
+        webhookId: message.webhookId,
+        eventId: message.eventPayload.id,
+        error: recordError instanceof Error ? recordError.message : String(recordError),
+      })
+    }
     msg.ack()
     return
   }
 
-  // The platform gate is defensive: with today's constants maxRetries <= 5
+  // The platform gate is defensive: with today's constants maxRetries <= QUEUE_MAX_RETRIES (3)
   // makes it unreachable, but retry() on the final platform delivery would
   // strand the message in the unconsumed DLQ if either ceiling changes.
   if (
@@ -601,29 +663,184 @@ async function finalizeDelivery(
   ) {
     const delaySeconds = calculateJitteredBackoffDelay(currentAttempt, undefined, undefined, result.retryAfterSeconds)
     const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString()
-    await recordDeliveryOutcome(
-      ctx,
-      message,
-      buildDeliveryRow(message, result, 'pending', currentAttempt, nextRetryAt),
-      claimValues
-    )
+    // R5 P2 #34 (MAIN parity): a ledger failure here must not skip the
+    // retry — the receiver never succeeded, so re-POSTing is correct.
+    try {
+      await recordDeliveryOutcome(
+        ctx,
+        message,
+        buildDeliveryRow(message, result, 'pending', currentAttempt, nextRetryAt),
+        claimValues
+      )
+    } catch (recordError) {
+      incrementMetric('webhook_delivery_record_failed_total', {})
+      logger.error('webhook_delivery_record_failed', {
+        webhookId: message.webhookId,
+        eventId: message.eventPayload.id,
+        error: recordError instanceof Error ? recordError.message : String(recordError),
+      })
+    }
     msg.retry({ delaySeconds })
     return
   }
 
-  await recordDeliveryOutcome(
+  await parkDeadLetterOrRetry(
     ctx,
+    msg,
     message,
-    buildDeliveryRow(message, result, 'failed', currentAttempt, null),
-    claimValues
+    `Delivery exhausted after ${currentAttempt} attempts: HTTP ${result.status} ${result.body}`,
+    currentAttempt,
+    async () => {
+      await recordDeliveryOutcome(
+        ctx,
+        message,
+        buildDeliveryRow(message, result, 'failed', currentAttempt, null),
+        claimValues
+      )
+    }
   )
-  msg.ack()
 
   logger.error('webhook_delivery_exhausted', {
     webhookId: message.webhookId,
     eventId: message.eventPayload.id,
     attempts: currentAttempt,
     status: result.status,
+  })
+}
+
+/** Re-queue delay while dead_deliveries cannot be written (D1 unavailable). */
+const DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS = 60
+
+/**
+ * Land a terminal `failed` ledger row for a validation drop BEFORE the ack,
+ * so the drop is never invisible (MAIN parity). When the webhook row exists
+ * the refusal is recorded on webhook_deliveries; otherwise (FK would reject)
+ * the payload lands in dead_deliveries instead — still a row.
+ *
+ * Returns whether a durable row exists. R5 P2 #36: write failures used to
+ * be swallowed and the caller acked anyway (ack-before-persist). The caller
+ * now acks only on `true`; on `false` it retries while the platform will
+ * redeliver, and on the final delivery calls neither ack nor retry (DLQ
+ * consumer backstop), matching MAIN's retryOrDeadLetter contract.
+ */
+async function recordValidationDrop(
+  ctx: QueueContext,
+  message: WebhookQueueMessage,
+  webhookPresent: boolean,
+  reason: ValidationDropReason,
+  detail: string,
+  attempts: number
+): Promise<boolean> {
+  const eventId = message.eventPayload?.id ?? ''
+  if (webhookPresent && eventId) {
+    try {
+      await webhooksRepository.recordRefusedDelivery(ctx.orm, {
+        webhookId: message.webhookId,
+        eventId,
+        eventType: message.eventPayload.event,
+        payload: message.eventPayload as unknown as Record<string, unknown>,
+        reason: detail,
+        attempts,
+      })
+      return true
+    } catch (error) {
+      logger.warn('webhook_delivery_ledger_write_failed', {
+        reason,
+        webhookId: message.webhookId,
+        eventId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      return false
+    }
+  }
+
+  const persisted = await recordDeadDelivery(ctx.env.DB, {
+    payload: message,
+    error: detail,
+    attempts,
+  })
+  if (!persisted) {
+    logger.warn('webhook_delivery_ledger_write_failed', {
+      reason,
+      webhookId: message.webhookId,
+      eventId,
+      sink: 'dead_deliveries',
+    })
+  }
+  return persisted
+}
+
+/**
+ * Ack a validation drop only once its ledger row is durable (R5 P2 #36,
+ * MAIN parity). Unpersisted + redeliverable → retry so the ledger write is
+ * re-attempted; unpersisted + final platform delivery → neither ack nor
+ * retry (retry() would lie; the DLQ consumer backstop owns the payload).
+ */
+function ackValidationDrop(
+  msg: Message<WebhookQueueMessage>,
+  persisted: boolean,
+  webhookId: string,
+  eventId: string | undefined
+): void {
+  if (persisted) {
+    msg.ack()
+    return
+  }
+  const attempts = Math.max(1, msg.attempts || 1)
+  if (attempts < LAST_PLATFORM_DELIVERY_ATTEMPTS) {
+    msg.retry({ delaySeconds: DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS })
+    return
+  }
+  logger.error('webhook_delivery_validation_drop_unpersisted_final', {
+    webhookId,
+    eventId,
+    attempts,
+    detail:
+      'validation-drop ledger write failed on the final platform delivery; only the DLQ consumer backstop can still recover this payload',
+  })
+}
+
+/**
+ * Proven-park gate (MAIN parity): ack ONLY after recordDeadDelivery returns
+ * true. Unproven park + redelivery still possible -> retry with persist
+ * delay so the write is retried next delivery. Unproven park on the final
+ * platform delivery -> neither ack nor retry (retry would lie; ack would
+ * certify a row that does not exist): log the loss, DLQ consumer backstops.
+ */
+async function parkDeadLetterOrRetry(
+  ctx: QueueContext,
+  msg: Message<WebhookQueueMessage>,
+  message: WebhookQueueMessage,
+  error: string,
+  attempts: number,
+  onTerminalLedger?: () => Promise<void>
+): Promise<void> {
+  if (onTerminalLedger) await onTerminalLedger()
+  const persisted = await recordDeadDelivery(ctx.env.DB, {
+    payload: message,
+    error: error.slice(0, 2000),
+    attempts,
+  })
+  if (persisted) {
+    msg.ack()
+    return
+  }
+  const willBeRedelivered = Math.max(1, msg.attempts || 1) < LAST_PLATFORM_DELIVERY_ATTEMPTS
+  if (willBeRedelivered) {
+    logger.warn('webhook_delivery_dead_letter_persist_failed', {
+      webhookId: message.webhookId,
+      eventId: message.eventPayload?.id,
+      attempts,
+    })
+    msg.retry({ delaySeconds: DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS })
+    return
+  }
+  logger.error('webhook_delivery_dead_letter_payload_lost', {
+    webhookId: message.webhookId,
+    eventId: message.eventPayload?.id,
+    attempts,
+    detail:
+      'dead_deliveries write failed on the final platform delivery; the queue message will not be redelivered by the webhook queue and only the DLQ consumer backstop (retrying the dead_deliveries write from edgecms-webhook-dlq*) can still recover its payload',
   })
 }
 
@@ -638,14 +855,25 @@ async function processQueueMessage(
   try {
     const plan = await planDelivery(ctx, message)
     if (plan.outcome === 'drop') {
-      msg.ack()
+      let persisted = true
+      if (plan.reason) {
+        persisted = await recordValidationDrop(
+          ctx,
+          message,
+          plan.webhookPresent,
+          plan.reason,
+          plan.detail ?? plan.reason,
+          Math.max(1, msg.attempts || 1)
+        )
+      }
+      ackValidationDrop(msg, persisted, message.webhookId, message.eventPayload.id)
       return
     }
 
     // H2/W2a claim (MAIN parity): take ownership BEFORE the POST so a
     // concurrent/duplicate redelivery defers instead of firing a second
     // live POST inside the lease window.
-    const currentAttempt = (msg.attempts || 0) + 1
+    const currentAttempt = Math.max(1, msg.attempts || 1)
     const claimValues: DeliveryValues = {
       id: crypto.randomUUID(),
       webhookId: message.webhookId,
@@ -687,14 +915,20 @@ async function processQueueMessage(
       } else {
         // Final platform delivery: ack without writing — the live owner's
         // in_flight row persists and its attempt (or a post-lease
-        // redelivery) records the terminal outcome. MAIN additionally parks
-        // a dead_deliveries row; forks have no dead-letter table (ticket 4b).
+        // redelivery) records the terminal outcome. Also park a
+        // dead_deliveries row so the deferred message stays recoverable.
         logger.error('webhook_delivery_in_flight_deferred_terminal', {
           webhookId: message.webhookId,
           eventId: message.eventPayload.id,
           attempt: currentAttempt,
         })
-        msg.ack()
+        await parkDeadLetterOrRetry(
+          ctx,
+          msg,
+          message,
+          'in-flight deferred terminal (final platform delivery)',
+          currentAttempt
+        )
       }
       return
     }
@@ -729,16 +963,20 @@ async function processQueueMessage(
         attempts,
         null,
       )
-      if (claimedValues) {
-        await recordDeliveryOutcome(ctx, message, failedRow, claimedValues)
-      } else {
-        await recordDelivery(ctx.orm, failedRow)
-        ctx.caches.deliveries.set(
-          deliveryCacheKey(message.webhookId, message.eventPayload.id),
-          Promise.resolve(failedRow as unknown as DeliveryRow)
-        )
-      }
-      msg.ack()
+      // Terminal ledger row AND dead-letter park, ack only once the park is
+      // proven (MAIN parity): the poison payload must stay recoverable via
+      // redrive, not vanish with a bare ack.
+      await parkDeadLetterOrRetry(ctx, msg, message, `Delivery failed: ${errorMessage}`, attempts, async () => {
+        if (claimedValues) {
+          await recordDeliveryOutcome(ctx, message, failedRow, claimedValues)
+        } else {
+          await recordDelivery(ctx.orm, failedRow)
+          ctx.caches.deliveries.set(
+            deliveryCacheKey(message.webhookId, message.eventPayload.id),
+            Promise.resolve(failedRow as unknown as DeliveryRow)
+          )
+        }
+      })
       logger.error('webhook_delivery_terminal_failed', {
         webhookId: message.webhookId,
         eventId: message.eventPayload.id,

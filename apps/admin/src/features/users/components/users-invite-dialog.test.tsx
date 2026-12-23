@@ -6,7 +6,8 @@ const mockMutateAsync = vi.fn()
 let mockIsPending = false
 
 vi.mock('@/features/tenants/api', () => ({
-  useAddTenantUser: () => ({
+  // R33 P2 (#13): dialog now calls the real /admin/invites endpoint hook.
+  useCreateSignupInvite: () => ({
     mutateAsync: mockMutateAsync,
     isPending: mockIsPending,
   }),
@@ -47,6 +48,12 @@ describe('UsersInviteDialog', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockIsPending = false
+    // R35 P2-9: happy-dom clipboard.writeText rejects — stub success here;
+    // the dedicated failure test overrides it with a rejection.
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    })
   })
 
   it('renders dialog elements when open is true', () => {
@@ -114,12 +121,42 @@ describe('UsersInviteDialog', () => {
 
     await waitFor(() => {
       expect(mockMutateAsync).toHaveBeenCalledWith({
-        slug: 'acme',
-        input: { userId: 'test@example.com', role: 'admin' },
+        email: 'test@example.com',
+        tenantSlug: 'acme',
+        tenantRole: 'admin',
       })
-      expect(toast.success).toHaveBeenCalledWith('Invited test@example.com')
+      // mockResolvedValue({}) has no `emailed` flag → created-copy toast.
+      expect(toast.success).toHaveBeenCalledWith(
+        'Invite created for test@example.com — sign-up path copied'
+      )
       expect(onOpenChange).toHaveBeenCalledWith(false)
     })
+  })
+
+  it('keeps dialog open and shows the sign-up path when clipboard copy fails', async () => {
+    mockMutateAsync.mockResolvedValue({ emailed: false, signUpPath: '/sign-up?invite=tok9' })
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    })
+    const onOpenChange = vi.fn()
+    render(
+      <UsersInviteDialog
+        open={true}
+        onOpenChange={onOpenChange}
+        tenantSlug='acme'
+        roleOptions={[{ label: 'Admin', value: 'admin' }]}
+      />
+    )
+    fireEvent.change(screen.getByPlaceholderText('eg: john.doe@gmail.com'), {
+      target: { value: 'test@example.com' },
+    })
+    fireEvent.change(screen.getByTestId('select-role'), { target: { value: 'admin' } })
+    fireEvent.submit(document.querySelector('form')!)
+    await waitFor(() => {
+      expect(screen.getByText('/sign-up?invite=tok9')).toBeDefined()
+    })
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
   })
 
   it('handles submission error gracefully and displays error toast', async () => {
@@ -144,7 +181,8 @@ describe('UsersInviteDialog', () => {
     fireEvent.submit(form)
 
     await waitFor(() => {
-      expect(toast.error).toHaveBeenCalledWith('Failed to invite user')
+      // R33 P2 (#13): server refusal message surfaced verbatim.
+      expect(toast.error).toHaveBeenCalledWith('Network error')
     })
   })
 

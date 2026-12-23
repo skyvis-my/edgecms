@@ -44,8 +44,9 @@ describe('assets api hooks', () => {
 
     await waitFor(() => expect(enabledSearch.result.current.isSuccess).toBe(true))
 
+    // Body carries the debounced (normalized) query, matching the key.
     expect(edenPost).toHaveBeenCalledWith('/admin/assets/search', {
-      query: '  hero  ',
+      query: 'hero',
       folder: 'banners',
       mimeTypePrefix: 'image/',
     }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
@@ -96,10 +97,10 @@ describe('assets api hooks', () => {
     try {
       const intentResponse = {
         uploadUrl: 'https://r2.storage/upload-signed',
-        key: 'media/photo.png',
+        objectKey: 'tenant-alpha/asset-direct-1/original',
         assetId: 'asset-direct-1',
-        uploadId: 'up-123',
         expiresAt: '2026-10-28T12:00:00Z',
+        headers: { 'Content-Type': 'image/png' },
       }
       const completedAsset = {
         id: 'asset-direct-1',
@@ -131,8 +132,7 @@ describe('assets api hooks', () => {
       }))
       expect(edenPost).toHaveBeenCalledWith('/admin/assets/direct-upload-complete', expect.objectContaining({
         assetId: 'asset-direct-1',
-        uploadId: 'up-123',
-        key: 'media/photo.png',
+        objectKey: 'tenant-alpha/asset-direct-1/original',
       }))
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: assetsKeys.all })
     } finally {

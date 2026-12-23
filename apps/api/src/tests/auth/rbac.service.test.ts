@@ -11,6 +11,9 @@ const mockRbacRepository = {
   createPermission: vi.fn(),
   updateRole: vi.fn(),
   deleteRole: vi.fn(),
+  countRoleAssignments: vi.fn(async () => 0),
+  countCustomRoleAssignments: vi.fn(async () => 0),
+  renameRoleAssignments: vi.fn(async () => {}),
   deletePermission: vi.fn(),
 }
 vi.mock('../../auth/rbac.repository', () => ({
@@ -428,6 +431,8 @@ describe('rbacService', () => {
 
   describe('updateRole', () => {
     it('updates a custom role', async () => {
+      // R11 P2-106: rename path now pre-checks name collisions.
+      mockRbacRepository.findRoleByTenantAndName.mockResolvedValue(undefined)
       mockRbacRepository.findRoleByTenantAndId.mockResolvedValue({
         id: 'r1',
         name: 'custom-role',

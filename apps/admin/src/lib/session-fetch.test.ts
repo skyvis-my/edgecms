@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, mock } from 'bun:test'
-import { clearCachedSession, getSessionWithLocalCache, writeCachedSession } from './session-fetch'
+import { beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+import { clearCachedSession, getSessionWithLocalCache, writeCachedSession, SESSION_CACHE_MAX_AGE_MS } from './session-fetch'
 
 describe('getSessionWithLocalCache', () => {
   beforeEach(() => {
@@ -19,6 +19,31 @@ describe('getSessionWithLocalCache', () => {
 
     expect(fetchSession).not.toHaveBeenCalled()
     expect(result.data?.session.id).toBe('s1')
+  })
+
+  it('revalidates when the cached session is older than the max age', async () => {
+    const nowSpy = spyOn(Date, 'now')
+    const t0 = 1_000_000_000_000
+    nowSpy.mockReturnValue(t0)
+    try {
+      writeCachedSession({
+        user: { id: 'u1', email: 'user@example.com' },
+        session: { id: 's1', expiresAt: new Date(t0 + 7 * 24 * 3600_000).toISOString() },
+      })
+      const fetchSession = mock(async () => ({
+        data: {
+          user: { id: 'u1', email: 'user@example.com', role: 'admin' },
+          session: { id: 's1', expiresAt: new Date(t0 + 7 * 24 * 3600_000).toISOString() },
+        },
+        error: null,
+      }))
+      nowSpy.mockReturnValue(t0 + SESSION_CACHE_MAX_AGE_MS + 1)
+      const result = await getSessionWithLocalCache(fetchSession)
+      expect(fetchSession).toHaveBeenCalledTimes(1)
+      expect((result.data?.user as { role?: string } | undefined)?.role).toBe('admin')
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 
   it('calls remote when local session is expired', async () => {

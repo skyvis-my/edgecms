@@ -11,6 +11,8 @@ export interface Env {
   JWT_ISSUER?: string
   JWT_AUDIENCE?: string
   JWT_REQUIRED_FOR_ADMIN?: string
+  /** Set to 'true' to serve the OpenAPI document at /api/docs. Off by default. MAIN parity. */
+  API_DOCS?: string
   ENTRA_CLIENT_ID?: string
   ENTRA_CLIENT_SECRET?: string
   ENTRA_TENANT_ID?: string
@@ -53,6 +55,8 @@ export interface Env {
   FRONTEND_REVALIDATE_SECRET?: string
   EDGECMS_API_KEY?: string
   MCP_API_KEY?: string
+  /** R8 P1#10: tenant id/slug a static MCP key is bound to ('*' = any). Unset = legacy unbound (warn). */
+  MCP_STATIC_KEY_TENANT_ID?: string
   SUPER_ADMIN_EMAILS?: string
   SUPER_ADMIN_DEV_MODE?: string
   SUPER_ADMIN_REQUIRE_MFA?: string
@@ -117,6 +121,7 @@ export const envSchema = {
   CLOUDFLARE_ACCOUNT_ID: 'string',
   EDGECMS_API_KEY: 'string',
   MCP_API_KEY: 'string',
+  MCP_STATIC_KEY_TENANT_ID: 'string',
 } as const
 
 const DEV_ENVIRONMENT_MARKERS = new Set(['development', 'dev', 'local', 'test'])

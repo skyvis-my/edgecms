@@ -7,6 +7,7 @@ import { createDb, type Database } from '@/database/db'
 import * as schema from '@/database/schema'
 import type { Env } from '@/env'
 import { invitesService } from '@/invites/invites.service'
+import { legalAcceptanceService } from '@/privacy/legal-acceptance.service'
 import {
   type AuthEmailSender,
   type AuthPolicies,
@@ -26,6 +27,8 @@ import {
   toBetterAuthMicrosoftProvider,
 } from './entra-auth'
 import { parseSuperAdminEmails } from './super-admin'
+import { incrementMetric } from '@/observability/metrics'
+import { logger } from '@/observability/logger'
 import { isDevEnvironment } from '@/env'
 
 export type CreateAuthOptions = {
@@ -219,6 +222,118 @@ function buildSocialProviders(
   }
 }
 
+/**
+ * Shape of the `hooks.after` context this lane needs. Declared locally because
+ * `@better-auth/core` (which owns the real type) is a transitive dependency and
+ * is not importable from this workspace.
+ */
+type SessionRevocationContext = {
+  path?: string
+  body?: unknown
+  context?: {
+    session?: {
+      user?: { id?: string }
+      session?: { token?: string }
+    }
+    internalAdapter?: {
+      listSessions?: (userId: string) => Promise<Array<{ token: string; expiresAt: Date }>>
+      deleteSession?: (token: string) => Promise<void>
+    }
+  }
+}
+
+/**
+ * better-auth only honours `revokeOtherSessions` when the CLIENT puts it in the
+ * request body (dist/api/routes/update-user.mjs:160,174) — there is no
+ * server-side option, and nothing in this repo or the admin SPA sends it. So a
+ * password change left every other session live for the full 7-day expiry, which
+ * is precisely the session a hijacker is holding. `options.hooks.after` in 1.7.7
+ * is a single handler run after every endpoint, so the path test below is the
+ * matcher.
+ *
+ * The caller's own session is preserved: the revocation uses the same internal
+ * adapter primitives better-auth's own `/revoke-other-sessions` endpoint uses
+ * (dist/api/routes/session.mjs:469-478), never raw SQL against the session table.
+ */
+export async function revokeOtherSessionsAfterPasswordChange(
+  rawContext: SessionRevocationContext
+): Promise<void> {
+  const path = typeof rawContext.path === 'string' ? rawContext.path : ''
+  if (!path.endsWith('/change-password')) return
+
+  const body = rawContext.body
+  if (
+    body &&
+    typeof body === 'object' &&
+    Boolean((body as { revokeOtherSessions?: unknown }).revokeOtherSessions)
+  ) {
+    // better-auth already deleted every session and minted a replacement for
+    // this request; revoking again would kill that replacement and log the
+    // victim out of the device they just used to secure the account.
+    return
+  }
+
+  const ctx = rawContext.context
+  const userId = ctx?.session?.user?.id
+  const currentToken = ctx?.session?.session?.token
+  if (!userId || !currentToken) return
+
+  const listSessions = ctx?.internalAdapter?.listSessions
+  const deleteSession = ctx?.internalAdapter?.deleteSession
+  if (!listSessions || !deleteSession) {
+    incrementMetric('change_password_session_revocation_failed_total', { reason: 'adapter_unavailable' })
+    logger.warn('change_password_session_revocation_skipped', {
+      detail: 'internal session adapter unavailable; other sessions stay live',
+    })
+    // Degraded contract: the password is already rotated, but reporting
+    // success while other (possibly hijacked) sessions stay live is false
+    // assurance. Fail visibly instead; the victim signs in again with the
+    // new password and can review sessions from a clean login.
+    throw new Error(
+      'Password session revocation unavailable: other sessions may still be live; sign in again with your new password'
+    )
+  }
+
+  try {
+    const now = Date.now()
+    const others = (await listSessions(userId)).filter(
+      (session) => new Date(session.expiresAt).getTime() > now && session.token !== currentToken
+    )
+    // Attempt every delete even when one fails, so a single bad row does
+    // not strand the remaining revocations.
+    const results = await Promise.allSettled(
+      others.map((session) => deleteSession(session.token))
+    )
+    const failed = results.filter((result) => result.status === 'rejected')
+    if (failed.length > 0) {
+      throw new Error(`${failed.length} session delete(s) failed`)
+    }
+    logger.info('change_password_other_sessions_revoked', { revoked: others.length })
+  } catch (error) {
+    // The password itself is already rotated, so the caller must not be
+    // told the change simply failed. But silent success is worse: a
+    // hijacker's session would outlive the password change by days.
+    // End the caller's own session too (forces re-login with the new
+    // password on this device), then fail visibly with the degraded
+    // contract above.
+    incrementMetric('change_password_session_revocation_failed_total', { reason: 'adapter_error' })
+    logger.warn('change_password_session_revocation_failed', {
+      error: error instanceof Error ? error.message : String(error),
+      detail: 'password rotated but other sessions may still be live',
+    })
+    try {
+      await deleteSession(currentToken)
+    } catch (ownError) {
+      logger.warn('change_password_own_session_revoke_failed', {
+        error: ownError instanceof Error ? ownError.message : String(ownError),
+      })
+    }
+    throw new Error(
+      'Password session revocation failed: other sessions may still be live; sign in again with your new password'
+    )
+  }
+}
+
 function buildSignupHooks(guards: SignupGuards): NonNullable<BetterAuthOptions['hooks']> {
   return {
     before: createAuthMiddleware(async (ctx) => {
@@ -238,6 +353,16 @@ function buildSignupHooks(guards: SignupGuards): NonNullable<BetterAuthOptions['
         mode: 'check',
       })
     }),
+    // R11 P1-2 (MAIN parity): server-side revocation of OTHER sessions after
+    // a password change (better-auth only honours the client-sent flag,
+    // which no UI sends). Must resolve an object: runAfterHooks dereferences
+    // result.headers.
+    after: async (ctx) => {
+      await revokeOtherSessionsAfterPasswordChange(
+        ctx as unknown as SessionRevocationContext
+      )
+      return {}
+    },
   }
 }
 
@@ -263,6 +388,11 @@ function buildDatabaseHooks(
           })
         },
         async after(createdUser, ctx) {
+          // Record acceptance of the legal documents shown on the sign-up
+          // page. Best-effort: never fail account creation over it.
+          await legalAcceptanceService.recordInitialAcceptances(gateDb, {
+            userId: createdUser.id,
+          })
           if (policies.signupPolicy !== 'invite-only') return
           const token = readInviteToken(ctx)
           if (token) await invitesService.complete(gateDb, { token, userId: createdUser.id })
@@ -320,6 +450,40 @@ export function createAuth(d1: D1Database, options?: CreateAuthOptions) {
       minPasswordLength: 8,
       maxPasswordLength: 128,
       requireEmailVerification: Boolean(guards.policies.emailSender),
+      // Without a sender better-auth throws RESET_PASSWORD_DISABLED and the
+      // forgot-password form's success toast could never be truthful. The
+      // reset link lands on /reset-password?token=... (admin route). MAIN parity.
+      ...(guards.policies.emailSender
+        ? {
+            async sendResetPassword({
+              user,
+              url,
+            }: {
+              user: { email: string }
+              url: string
+            }) {
+              // PE-240: token to fragment (see MAIN) — never in logs/history.
+              let resetUrl = url
+              try {
+                const parsed = new URL(url)
+                const token = parsed.searchParams.get('token')
+                if (token) {
+                  parsed.searchParams.delete('token')
+                  parsed.hash = `token=${encodeURIComponent(token)}`
+                  resetUrl = parsed.toString()
+                }
+              } catch {
+                // keep the original URL if it is not parseable
+              }
+              await guards.policies.emailSender!.send({
+                to: user.email,
+                subject: 'Reset your password',
+                text: `Open this link to reset your password:\n\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
+              })
+            },
+          }
+        : {}),
+      revokeSessionsOnPasswordReset: true,
     },
     ...buildEmailVerification(guards.policies.emailSender),
     user: {
@@ -347,12 +511,27 @@ export function createAuth(d1: D1Database, options?: CreateAuthOptions) {
       updateAge: 60 * 60 * 24, // refresh session every 24 hours
       cookieCache: {
         enabled: true,
-        maxAge: 60 * 5, // 5 minutes
+        // R39 P2-01: revocation lag is bounded by this TTL (a revoked
+        // session's signed cache is honored until it lapses) — 60s, not
+        // 300s. Privileged mints already fresh-read the role claim.
+        maxAge: 60,
       },
     },
     advanced: {
       crossSubDomainCookies: {
         enabled: false,
+      },
+    },
+    // R6 P1: no implicit OAuth->password linking. Without this, an
+    // attacker pre-registering a super-admin allowlisted email (while
+    // verification is merely enforced, which the signup guard permits)
+    // relies solely on better-auth's requireLocalEmailVerified default;
+    // pin both rails explicitly. Explicit linkSocial from an authenticated
+    // session still works.
+    account: {
+      accountLinking: {
+        disableImplicitLinking: true,
+        requireLocalEmailVerified: true,
       },
     },
     socialProviders: buildSocialProviders(options, microsoftProvider),

@@ -96,7 +96,7 @@ Commands must be run from `apps/api` or via filter:
     *   Unit/Integration: `bun test --isolate <files>` always (Vitest-compatible). Bare `bun test` leaks `mock.module` state between files; `bunfig.toml` isolate is ignored by Bun 1.4.4.
     *   E2E: Playwright (`apps/admin/e2e`).
 *   **Type Safety:** Strict TypeScript is enforced. `bun run typecheck` runs `tsc`.
-*   **Code Quality:** Use `bun run check:all` before pushing. It runs merge-marker checks, typechecks, tests, and linter.
+*   **Code Quality:** Use `bun run check:all` before pushing. It runs, in order: merge-marker check, typechecks, `check:no-axios`, tests, `check:package`, docs checks, then lint. `bun run check:all:full` adds bundle, release readiness (`check:release`), and coverage, plus the PRD smoke test.
 *   **Imports:** Admin app forbids direct `axios` usage and forbids the identifier `@/lib/api-client` in new code. Use `@/lib/eden-client`. (PUBLIC retains a legacy `api-client.ts` wrapper; do not add new imports of it.)
 *   **Best Practices:** See `docs/best-practices.md` for project-wide patterns and `docs/elysia-typescript-backend-api-best-practices.md` for ElysiaJS + TypeScript backend API standards.
 

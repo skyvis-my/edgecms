@@ -38,6 +38,12 @@ not_found_handling = "single-page-application"
 run_worker_first = ["/api", "/api/*"]
 
 # D1 Database
+# Default-env cron (the cf default case declares the same trigger):
+# a bare `wrangler deploy` must tick the CMS sweeps too, not only the
+# [env.staging] / [env.production] deployments.
+[triggers]
+crons = ["*/5 * * * *"]
+
 [[d1_databases]]
 binding = "DB"
 database_name = "edgecms-db"
@@ -66,7 +72,7 @@ class_name = "PublishScheduler"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["PublishScheduler"]
+new_sqlite_classes = ["PublishScheduler"]
 
 # Webhook Delivery Queue
 [[queues.producers]]
@@ -81,13 +87,28 @@ max_retries = 5
 max_concurrency = 10
 dead_letter_queue = "edgecms-webhook-dlq"
 
+# DLQ consumer (same Worker): persists platform-routed exhausted messages
+# to dead_deliveries for admin redrive (src/webhooks/dead-letter-consumer.ts).
+# No dead_letter_queue of its own — a DLQ-of-DLQ would loop; failed writes
+# retry up to max_retries and then drop with an error log.
+[[queues.consumers]]
+queue = "edgecms-webhook-dlq"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+max_concurrency = 5
+
 # --- Environment Overrides ---
 
 [env.staging]
 name = "edgecms-api-staging"
+account_id = "STAGING_CLOUDFLARE_ACCOUNT_ID"
 
 [env.staging.vars]
 ENVIRONMENT = "staging"
+
+[env.staging.triggers]
+crons = ["*/5 * * * *"]
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "edgecms-db-staging"
@@ -127,8 +148,20 @@ max_retries = 5
 max_concurrency = 10
 dead_letter_queue = "edgecms-webhook-dlq-staging"
 
+# DLQ consumer (same Worker): persists platform-routed exhausted messages
+# to dead_deliveries for admin redrive (src/webhooks/dead-letter-consumer.ts).
+# No dead_letter_queue of its own — a DLQ-of-DLQ would loop; failed writes
+# retry up to max_retries and then drop with an error log.
+[[env.staging.queues.consumers]]
+queue = "edgecms-webhook-dlq-staging"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+max_concurrency = 5
+
 [env.production]
 name = "edgecms-api-production"
+account_id = "PRODUCTION_CLOUDFLARE_ACCOUNT_ID"
 
 [env.production.vars]
 ENVIRONMENT = "production"
@@ -154,6 +187,12 @@ index_name = "edgecms-assets-vectors-production"
 name = "PUBLISH_SCHEDULER"
 class_name = "PublishScheduler"
 
+# R6 P1 #17: production needs the same DO migration as staging, or a fresh
+# wrangler production deploy never provisions PublishScheduler.
+[[env.production.migrations]]
+tag = "v1"
+new_sqlite_classes = ["PublishScheduler"]
+
 [[env.production.queues.producers]]
 queue = "edgecms-webhook-queue-production"
 binding = "WEBHOOK_QUEUE"
@@ -165,3 +204,17 @@ max_batch_timeout = 5
 max_retries = 5
 max_concurrency = 10
 dead_letter_queue = "edgecms-webhook-dlq-production"
+
+# DLQ consumer (same Worker): persists platform-routed exhausted messages
+# to dead_deliveries for admin redrive (src/webhooks/dead-letter-consumer.ts).
+# No dead_letter_queue of its own — a DLQ-of-DLQ would loop; failed writes
+# retry up to max_retries and then drop with an error log.
+[[env.production.queues.consumers]]
+queue = "edgecms-webhook-dlq-production"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+max_concurrency = 5
+
+[env.production.triggers]
+crons = ["*/5 * * * *"]

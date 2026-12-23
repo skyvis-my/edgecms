@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { edenGet, edenPut } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 import { ContentSection } from '../components/content-section'
 
 type AiProvider = {
@@ -22,9 +23,11 @@ type TenantAiSettings = {
   providers: AiProvider[]
 }
 
-const aiSettingsKey = ['settings', 'ai'] as const
 
 export function SettingsAi() {
+  // R20 P3-20: tenant-scoped key — the flat ['settings','ai'] key leaked
+  // the previous tenant's settings across workspace switches.
+  const aiSettingsKey = currentTenantQueryKey('settings', 'ai')
   const queryClient = useQueryClient()
   const { data, isLoading, isError } = useQuery({
     queryKey: aiSettingsKey,

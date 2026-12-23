@@ -1,5 +1,7 @@
+import type { Database } from '@/database/db'
 import { logger } from '@/observability/logger'
 import { eventBus as defaultEventBus, type EventType } from '@/webhooks/event-bus'
+import { outboxRepository } from '@/webhooks/outbox.repository'
 import type {
   ResolvedHostPolicies,
   TenantLimitReached,
@@ -21,7 +23,19 @@ export interface TenantEventPublisher {
   publish(
     event: TenantEventType,
     tenant: TenantSnapshot,
-    details?: { previousStatus?: string; actorId?: string; limit?: TenantLimitReached }
+    details?: {
+      previousStatus?: string
+      actorId?: string
+      limit?: TenantLimitReached
+      /**
+       * When supplied, a durable outbox intent is enqueued BEFORE the live
+       * emit (MAIN publishing-effects parity), linked via
+       * `metadata.outboxEventId` so relay replay dedups against live
+       * delivery. Callers that already committed a tenant row (tenants
+       * service) pass their `db`.
+       */
+      db?: Database
+    }
   ): Promise<void>
 }
 
@@ -47,18 +61,38 @@ export function createTenantEventPublisher(
         name: tenant.name,
         status: tenant.status,
       }
+      const metadata: Record<string, unknown> = {
+        syncChannel: 'global',
+        tenantId: snapshot.id,
+        previousStatus: details.previousStatus,
+        actorId: details.actorId,
+        ...(details.limit && { limit: details.limit }),
+      }
+      if (details.db) {
+        const outboxEventId = crypto.randomUUID()
+        metadata.outboxEventId = outboxEventId
+        try {
+          await outboxRepository.enqueue(details.db, {
+            eventId: outboxEventId,
+            eventType: event,
+            payload: { event, metadata, after: snapshot, before: null },
+            tenantScope: 'global',
+            commandId: null,
+          })
+        } catch (err) {
+          logger.error('tenant_event_outbox_enqueue_failed', {
+            event,
+            tenantId: snapshot.id,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      }
       try {
         await bus.emit(
           event,
           {
             after: snapshot,
-            metadata: {
-              syncChannel: 'global',
-              tenantId: snapshot.id,
-              previousStatus: details.previousStatus,
-              actorId: details.actorId,
-              ...(details.limit && { limit: details.limit }),
-            },
+            metadata,
           },
           { mode: 'sync' }
         )

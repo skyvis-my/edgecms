@@ -11,7 +11,7 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
-import { useDryRunCommand, useExecuteCommand } from '@/features/commands/use-execute-command'
+import { useDryRunCommand } from '@/features/commands/use-execute-command'
 import { getSidebarNavGroups } from '@/components/layout/data/sidebar-data'
 import { resolveTenantSlugFromPathname } from '@/lib/tenant-route'
 import { isValidTenantSlug } from '@/lib/tenant-slug'
@@ -31,6 +31,7 @@ type AICommandResult = {
   label: string
   commands: CommandEnvelope[]
   explanation: string
+  previewReceipt?: string
 }
 
 type CommandPaletteProps = {
@@ -86,8 +87,7 @@ function ScopedPalette({
   const latestAiRequestRef = useRef(0)
   const latestSearchRef = useRef(search)
   const navigate = useNavigate()
-  const { mutate: mutateAiCommand, isPending } = useAiCommand()
-  const { mutateAsync: executeCommandMutation } = useExecuteCommand()
+  const { mutate: mutateAiCommand, mutateAsync: mutateAiCommandAsync, isPending } = useAiCommand()
   const { mutateAsync: dryRunCommandMutation } = useDryRunCommand()
   const isControlled = openProp !== undefined
   const open = isControlled ? openProp : uncontrolledOpen
@@ -175,6 +175,7 @@ function ScopedPalette({
                   label: data.explanation || requestedPrompt,
                   commands: data.commands,
                   explanation: data.explanation,
+                  previewReceipt: data.previewReceipt ?? data.commands[0]?.previewReceipt,
                 },
               ])
             } else {
@@ -217,8 +218,19 @@ function ScopedPalette({
         )
         if (!confirmed) return
 
-        for (const envelope of command.commands) {
-          await executeCommandMutation(envelope)
+        // Execute the reviewed plan through the AI endpoint with its preview
+        // receipt: the server replays exactly the staged commands (batch
+        // receipt stripping + consume handled there). Looping the commands
+        // endpoint instead fails receipt verification on the rewritten actor
+        // and again from the second command on (single-use receipt). MAIN parity.
+        const previewReceipt = command.previewReceipt ?? command.commands[0]?.previewReceipt
+        if (!previewReceipt) {
+          throw new Error('Preview receipt missing — re-run the AI command to preview it again.')
+        }
+        const response = await mutateAiCommandAsync({ previewReceipt, dryRun: false })
+        const results = response.results ?? []
+        if (results.length > 0 && !results.every((r) => r.status === 'success')) {
+          throw new Error('AI command execution failed — see results.')
         }
         toast.success('AI command executed')
       } catch (error) {
@@ -229,7 +241,7 @@ function ScopedPalette({
         setAiResults([])
       }
     },
-    [dryRunCommandMutation, executeCommandMutation]
+    [dryRunCommandMutation, mutateAiCommandAsync]
   )
 
   useEffect(() => {

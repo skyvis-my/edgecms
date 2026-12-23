@@ -1,5 +1,6 @@
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
 import { deepEqualJson } from '@/shared/utils/deep-equal'
+import { deriveAiCommandIdempotencyKey } from '@/shared/utils/idempotency-key'
 import { cdnPurgeService } from '@/cache/cdn-purge.service'
 import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
@@ -31,7 +32,12 @@ import { rbacService } from '@/auth/rbac.service'
 import { usersRepository } from '@/users/users.repository'
 import { commandsRepository, trimAuditChanges } from './commands.repository'
 import { computeDiff } from './diff.service'
-import { createPreviewReceipt, markPreviewReceiptConsumed, verifyPreviewReceipt } from '@/ai/preview-receipt.service'
+import {
+  createPreviewReceipt,
+  findReceiptCommandIndices,
+  markPreviewReceiptConsumed,
+  verifyPreviewReceipt,
+} from '@/ai/preview-receipt.service'
 import {
   handleBulkUpdate,
   handleCreateEntry,
@@ -197,8 +203,23 @@ async function authorizeCommandExecution(
 ): Promise<{ allowed: true } | { allowed: false; message: string }> {
   const source = envelope.actor?.source
   const userId = envelope.actor?.userId
-  if (!EXECUTOR_GATED_SOURCES.has(source) || !userId) {
+  if (!EXECUTOR_GATED_SOURCES.has(source)) {
     return { allowed: true }
+  }
+  if (!userId) {
+    // A gated source with no actor identity must not skip the RBAC gate.
+    // Dry-run previews, transaction sub-commands (parent already authorized,
+    // same exemption as the receipt gate), and explicitly trusted
+    // in-process harnesses keep the old pass; real top-level execution
+    // fails closed (this closes the actorless hole for 'admin'/'sync' too).
+    // MAIN parity.
+    if (envelope.dryRun || envelope.transactionId || ctx.trustedInternal === true) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      message: `Actor userId is required for ${source}-source command execution`,
+    }
   }
 
   let role: string | undefined = ctx.actorRole
@@ -283,7 +304,8 @@ async function authorizeCommandExecution(
  * FORBIDDEN result for a denied TOP-LEVEL envelope, with a fresh commandId
  * (never the idempotency slot, so an upgraded retry is not poisoned). Safe
  * only because executeCommand gates BEFORE any 'pending' reservation exists;
- * transaction sub-denials must terminalize via failCommandStage instead.
+ * transaction sub-denials happen after reservation, so that path releases
+ * the fenced slot via failPreHandlerStage instead (R39 P2).
  */
 async function forbiddenCommandResult(
   ctx: CommandContext,
@@ -298,8 +320,14 @@ async function forbiddenCommandResult(
     error: { code: 'FORBIDDEN', message },
     executedAt: new Date().toISOString(),
   }
+  // R34 P3: normalize the 'global' sentinel to null here too — stored
+  // forbidden rows previously carried tenantScope='global' (SAAS fixed).
   const tenantScope =
-    ctx.tenantScope ?? (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null)
+    ctx.tenantScope && ctx.tenantScope !== 'global'
+      ? ctx.tenantScope
+      : ctx.syncChannel && ctx.syncChannel !== 'global'
+        ? ctx.syncChannel
+        : null
   try {
     await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
       error: errorResult.error,
@@ -354,7 +382,7 @@ function mapCommandToEvent(commandType: string): EventType | null {
     unlinkRelation: 'relation.unlinked',
     schedulePublish: 'entry.scheduled',
     scheduleUnpublish: 'entry.scheduled',
-    cancelSchedule: null,
+    cancelSchedule: 'entry.schedule_cancelled',
     transaction: null,
     updateSingleton: 'entry.updated', // Singletons are entries
   }
@@ -371,13 +399,19 @@ async function recordCommand(
   tenantScope: string | null,
   result?: Record<string, unknown> | null,
   auditEntries?: AuditEntry[],
-  outboxEntries?: OutboxEntry[]
+  outboxEntries?: OutboxEntry[],
+  changeLogEntries?: AuditEntry[]
 ): Promise<void> {
   const now = new Date().toISOString()
   const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
   const pendingOutbox = outboxEntries ?? []
 
-  if (hasBatch && ((auditEntries ?? []).length > 0 || pendingOutbox.length > 0)) {
+  if (
+    hasBatch &&
+    ((auditEntries ?? []).length > 0 ||
+      pendingOutbox.length > 0 ||
+      (changeLogEntries ?? []).length > 0)
+  ) {
     try {
       await recordCommandBatch({
         db,
@@ -388,6 +422,7 @@ async function recordCommand(
         result,
         auditEntries: auditEntries ?? [],
         pendingOutbox,
+        changeLogEntries: changeLogEntries ?? [],
         now,
       })
       return
@@ -411,6 +446,16 @@ async function recordCommand(
     entries: auditEntries ?? [],
     timestamp: now,
   })
+  if ((changeLogEntries ?? []).length > 0) {
+    await commandsRepository.insertChangeLogEntries({
+      db,
+      commandId,
+      entries: changeLogEntries as AuditEntry[],
+      tenantScope,
+      timestamp: now,
+    })
+  }
+
 
   for (const entry of pendingOutbox) {
     try {
@@ -433,10 +478,22 @@ async function recordCommandBatch(args: {
   result?: Record<string, unknown> | null
   auditEntries: AuditEntry[]
   pendingOutbox: OutboxEntry[]
+  changeLogEntries: AuditEntry[]
   now: string
 }): Promise<void> {
-  const { db, commandId, envelope, status, tenantScope, result, auditEntries, pendingOutbox, now } = args
-  const { auditLog, processedCommands, webhookOutbox } = await import('@/database/schema')
+  const { db, commandId, envelope, status, tenantScope, result, auditEntries, pendingOutbox, changeLogEntries, now } =
+    args
+  const { auditLog, changeLog, processedCommands, webhookOutbox } =
+    await import('@/database/schema')
+  const SYNC_CHANGE_TYPE: Record<string, string> = {
+    link: 'create',
+    unlink: 'delete',
+    publish: 'update',
+    unpublish: 'update',
+    schedulePublish: 'update',
+    scheduleUnpublish: 'update',
+    cancelSchedule: 'update',
+  }
   const baseInsert = db.insert(processedCommands).values({
     id: commandId,
     commandType: envelope.type,
@@ -447,22 +504,48 @@ async function recordCommandBatch(args: {
     tenantScope,
     executedAt: now,
   })
-  const processedBuilder =
-    typeof (baseInsert as unknown as { onConflictDoUpdate?: unknown }).onConflictDoUpdate === 'function'
-      ? (baseInsert as unknown as { onConflictDoUpdate: (args: unknown) => unknown }).onConflictDoUpdate({
-          target: processedCommands.id,
-          set: {
-            status,
-            result: result ?? null,
-            executedAt: now,
-          },
-        })
-      : baseInsert
-  const builders: unknown[] = [processedBuilder]
-  if (auditEntries.length > 0) {
+  // R9 P2-01 (MAIN parity): never overwrite a terminal ledger row from
+  // the batch path — a stale duplicate execution must keep the existing
+  // outcome (audit/outbox for this execution still land below).
+  let existingRow: { status: string } | null = null
+  if (typeof (db as unknown as { select?: unknown }).select === 'function') {
+    existingRow = await commandsRepository.findById(db, commandId, tenantScope).catch(() => null)
+  }
+  const keepExistingOutcome =
+    existingRow !== null && existingRow.status !== 'pending' && status !== existingRow.status
+  const builders: unknown[] = []
+  if (keepExistingOutcome) {
+    logger.warn('command_record_ledger_kept', {
+      commandId,
+      commandType: envelope.type,
+      existingStatus: existingRow!.status,
+      attemptedStatus: status,
+    })
+  } else if (
+    existingRow !== null &&
+    existingRow.status === 'pending' &&
+    typeof (baseInsert as unknown as { onConflictDoUpdate?: unknown }).onConflictDoUpdate ===
+      'function'
+  ) {
+    builders.push(
+      (baseInsert as unknown as { onConflictDoUpdate: (args: unknown) => unknown }).onConflictDoUpdate({
+        target: processedCommands.id,
+        set: {
+          status,
+          result: result ?? null,
+          executedAt: now,
+        },
+      })
+    )
+  } else {
+    builders.push(baseInsert)
+  }
+  // R28 P3 (A85, SAAS parity): chunk audit inserts at 50 rows.
+  // R29 P3 (A21): 12-row chunks stay under the D1 bind ceiling.
+  for (let auditOffset = 0; auditOffset < auditEntries.length; auditOffset += 12) {
     builders.push(
       db.insert(auditLog).values(
-        auditEntries.map((entry) => ({
+        auditEntries.slice(auditOffset, auditOffset + 12).map((entry) => ({
           id: crypto.randomUUID(),
           commandId,
           entityType: entry.entityType,
@@ -474,48 +557,101 @@ async function recordCommandBatch(args: {
       )
     )
   }
+  // R32 P2 (CMD-F1): changelog rows land in the SAME atomic batch — the
+  // separate post-commit write lost sync rows silently on partial failure.
+  for (let clogOffset = 0; clogOffset < changeLogEntries.length; clogOffset += 12) {
+    builders.push(
+      db.insert(changeLog).values(
+        changeLogEntries.slice(clogOffset, clogOffset + 12).map((entry) => ({
+          id: crypto.randomUUID(),
+          entityType: entry.entityType,
+          entityId: entry.entityId,
+          commandId,
+          changeType: SYNC_CHANGE_TYPE[entry.action] ?? entry.action,
+          tenantScope,
+          payload: entry.changes ?? null,
+          timestamp: now,
+        }))
+      )
+    )
+  }
   for (const entry of pendingOutbox) {
     builders.push(db.insert(webhookOutbox).values(outboxInsertValues(entry, now)))
   }
+  if (builders.length === 0) return
   await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch(builders)
 }
 
-async function recordChangeLog(
-  db: Database,
-  commandId: string,
-  auditEntries: AuditEntry[],
-  tenantScope: string | null
-): Promise<void> {
-  if (auditEntries.length === 0) return
 
-  const now = new Date().toISOString()
-
-  await commandsRepository.insertChangeLogEntries({
-    db,
-    commandId,
-    entries: auditEntries,
-    tenantScope,
-    timestamp: now,
-  })
-}
+// R42 PE-137: handler failures the caller can fix and retry with the
+// same stable idempotency key (bump optimisticVersion after a CAS
+// conflict; re-drive a no-rows bulk batch). Terminalizing these poisoned
+// the key forever: checkIdempotency replayed the stored failure without
+// re-executing. They now release the slot instead (R38 pattern), and
+// already-poisoned slots heal on the next retry.
+const RETRYABLE_REPLAY_CODES = new Set(['VERSION_CONFLICT', 'BULK_UPDATE_FAILED'])
 
 async function checkIdempotency(
   db: Database,
   commandId: string,
   envelope: CommandEnvelope,
-  defaultFailureCode: string
+  defaultFailureCode: string,
+  tenantScope?: string | null
 ): Promise<CommandResult | null> {
   try {
-    const existing = await commandsRepository.findById(db, commandId)
+    const existing = await commandsRepository.findById(db, commandId, tenantScope)
     if (!existing) return null
 
     const keyName = envelope.idempotencyKey ?? commandId.replace(/^idem_/, '')
 
+    // An idempotency slot belongs to the actor that reserved it (MAIN parity):
+    // without this, two users of one tenant reusing a key suppress each other
+    // and the second is handed the first's stored result. Only enforced when
+    // BOTH sides name a user (legacy/anonymous rows keep the old path).
+    const storedUserId = (existing.actor as { userId?: string } | null)?.userId?.trim() ?? ''
+    const callerUserId = envelope.actor?.userId?.trim() ?? ''
+    if (storedUserId && callerUserId && storedUserId !== callerUserId) {
+      return {
+        commandId,
+        type: envelope.type,
+        status: 'failed',
+        error: {
+          code: 'IDEMPOTENCY_CONFLICT',
+          message: `Idempotency key '${keyName}' belongs to a different actor`,
+        },
+        executedAt: existing.executedAt,
+      }
+    }
+
+
     const conflict = buildIdempotencyConflict(existing, envelope, keyName, commandId)
     if (conflict) return conflict
 
-    return buildReplayResult(existing, envelope, commandId, defaultFailureCode)
-  } catch {
+    const replay = buildReplayResult(existing, envelope, commandId, defaultFailureCode)
+    if (!replay && existing.status === 'failed') {
+      const storedCode = ((existing.result as Record<string, unknown> | null)?.error as { code?: string } | undefined)?.code
+      if (storedCode && RETRYABLE_REPLAY_CODES.has(storedCode)) {
+        try {
+          await commandsRepository.deleteCommandSlot({
+            db,
+            commandId,
+            tenantScope,
+            expectedExecutedAt: existing.executedAt,
+          })
+        } catch {}
+      }
+    }
+    return replay
+  } catch (err) {
+    // MAIN parity: a failed lookup falls through to execution, which can
+    // repeat side effects of an already-succeeded command — report it,
+    // never swallow it silently.
+    logger.error('idempotency_lookup_failed_executing_anyway', {
+      commandId,
+      commandType: envelope.type,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    incrementMetric('command_idempotency_lookup_failed_total', { type: envelope.type })
   }
   return null
 }
@@ -526,6 +662,7 @@ type ProcessedCommandRow = {
   status: string
   result: unknown
   executedAt: string
+  actor?: unknown
 }
 
 function buildIdempotencyConflict(
@@ -593,6 +730,8 @@ function buildReplayResult(
   }
 
   if (existing.status === 'dry_run') {
+    // R6 P2 (MAIN parity): a dry-run outcome must never answer a real run.
+    if (!envelope.dryRun) return null
     const storedResult = existing.result as Record<string, unknown> | null
     return {
       commandId,
@@ -608,6 +747,9 @@ function buildReplayResult(
     const storedError = (existing.result as Record<string, unknown> | null)?.error as
       | { code: string; message: string }
       | undefined
+    // R42 PE-137: retryable failures miss instead of replaying forever;
+    // checkIdempotency (async) deletes the poisoned slot.
+    if (storedError && RETRYABLE_REPLAY_CODES.has(storedError.code)) return null
     return {
       commandId,
       type: envelope.type,
@@ -624,7 +766,9 @@ function buildReplayResult(
 }
 
 function receiptScope(ctx: CommandContext): string | null {
-  if (ctx.tenantScope) return ctx.tenantScope
+  // R33 P2 (#11): 'global' is the mount-scope sentinel, stored scope is
+  // null — normalize here or idempotency lookups never match stored rows.
+  if (ctx.tenantScope && ctx.tenantScope !== 'global') return ctx.tenantScope
   return ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
 }
 
@@ -633,8 +777,21 @@ async function verifyReceiptSafely(
   commandsToVerify: CommandEnvelope[],
   ctx: CommandContext,
   tenantScope: string | null
-): Promise<{ valid: true } | { valid: false; message?: string }> {
-  if (!envelope.previewReceipt || envelope.dryRun) return { valid: true }
+): Promise<{ valid: true; receiptIndices?: number[] } | { valid: false; message?: string }> {
+  if (envelope.dryRun) return { valid: true }
+  if (!envelope.previewReceipt) {
+    // AI-originated mutations MUST carry a verified preview receipt
+    // (MAIN parity). Transaction sub-commands are exempt: the parent
+    // transaction envelope's receipt was verified against the sub list.
+    if (envelope.actor.source === 'ai' && !envelope.transactionId) {
+      return {
+        valid: false,
+        message:
+          'AI-originated commands require a valid previewReceipt. Preview the command first (dryRun) and execute with the returned receipt.',
+      }
+    }
+    return { valid: true }
+  }
   const verification = await verifyPreviewReceipt({
     receiptId: envelope.previewReceipt,
     userId: envelope.actor.userId,
@@ -642,17 +799,182 @@ async function verifyReceiptSafely(
     kv: ctx.kv,
     commandsToVerify,
   })
-  return verification.valid ? { valid: true } : { valid: false, message: verification.message }
+  return verification.valid
+    ? { valid: true, receiptIndices: verification.matchedIndices }
+    : { valid: false, message: verification.message }
 }
+
+
+/**
+ * Verify the preview receipt of a `transaction` envelope against every canonical
+ * plan the receipt could legitimately have been minted over (MAIN parity).
+ * Primary: the TOP-LEVEL staged array `[parent]` (ai.service stages the
+ * transaction envelope itself). Secondary: the sub list (mcp-server replays
+ * N staged commands as one synthetic transaction). Both candidates are
+ * derived from what is about to execute, so accepting either adds no
+ * forgery surface.
+ */
+async function verifyTransactionReceiptSafely(
+  envelope: CommandEnvelope,
+  subEnvelopes: CommandEnvelope[],
+  ctx: CommandContext,
+  tenantScope: string | null
+): Promise<Awaited<ReturnType<typeof verifyReceiptSafely>>> {
+  const asStagedTransaction = await verifyReceiptSafely(envelope, [envelope], ctx, tenantScope)
+  if (asStagedTransaction.valid) return asStagedTransaction
+  return verifyReceiptSafely(envelope, subEnvelopes, ctx, tenantScope)
+}
+
+
+/**
+ * R7 P1 (MAIN parity): atomic preview-receipt claim — verify is read-only
+ * and KV consumption lands after success, so two concurrent executions
+ * with different idempotency keys both passed verify and applied the
+ * reviewed plan twice. Claim in the ledger (plain INSERT; PK conflict =
+ * concurrent holder) between verify and handler execution. Failure
+ * releases the claim; success terminalizes it.
+ */
+function receiptClaimCommandId(tenantScope: string | null, receiptId: string): string {
+  return `${tenantScope ?? 'global'}:rcptclaim_${receiptId}`
+}
+
+async function claimPreviewReceipt(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  tenantScope: string | null,
+  // R8 P1#1: positional claims — subset replays claim only their own
+  // index, so siblings from the same plan stay executable.
+  indices?: readonly number[]
+): Promise<string[] | null> {
+  if (!envelope.previewReceipt || envelope.dryRun) return []
+  const receiptId = envelope.previewReceipt
+  // R8 P2: orphan takeover. A crash between claim and settle leaves a
+  // 'pending' slot that wedges the receipt forever (every retry loses the
+  // PK race). Mirror the rollback ledger: a stale pending (or any
+  // 'failed') slot is reclaimable under its executedAt CAS; a fresh
+  // pending or a terminal 'success' still denies the claim.
+  // R9 P2-03: return the executedAt token this caller now holds.
+  const tryClaim = async (claimId: string): Promise<string | null> => {
+    const executedAt = new Date().toISOString()
+    try {
+      await commandsRepository.reserveCommandSlot({
+        db: ctx.db,
+        commandId: claimId,
+        envelope,
+        tenantScope,
+        executedAt,
+      })
+      return executedAt
+    } catch {
+      // fall through to the takeover check
+    }
+    try {
+      const existing = await commandsRepository.findById(ctx.db, claimId, tenantScope)
+      if (!existing || existing.status === 'success') return null
+      if (
+        existing.status === 'pending' &&
+        !commandsRepository.isCommandSlotStale(existing.executedAt)
+      ) {
+        return null
+      }
+      const tookOver = await commandsRepository.takeOverStaleCommandSlot({
+        db: ctx.db,
+        commandId: claimId,
+        tenantScope,
+        staleExecutedAt: existing.executedAt,
+        allowStatuses: [existing.status],
+        ignoreStaleness: existing.status === 'failed',
+      })
+      if (!tookOver) return null
+      const held = await commandsRepository.findById(ctx.db, claimId, tenantScope)
+      return held?.executedAt ?? null
+    } catch {
+      return null
+    }
+  }
+
+  if (indices && indices.length > 0) {
+    const claimed: Array<{ claimId: string; token: string }> = []
+    for (const index of indices) {
+      const claimId = receiptClaimCommandId(tenantScope, `${receiptId}:${index}`)
+      const token = await tryClaim(claimId)
+      if (!token) {
+        for (const held of claimed) {
+          await commandsRepository
+            .deleteCommandSlot({
+              db: ctx.db,
+              commandId: held.claimId,
+              tenantScope,
+              expectedExecutedAt: held.token,
+            })
+            .catch(() => undefined)
+        }
+        return null
+      }
+      claimed.push({ claimId, token })
+    }
+    return claimed.map((c) => c.token)
+  }
+  const token = await tryClaim(receiptClaimCommandId(tenantScope, receiptId))
+  return token ? [token] : null
+}
+
+async function settlePreviewReceiptClaim(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  tenantScope: string | null,
+  outcome: 'success' | 'failed',
+  indices?: readonly number[],
+  // R9 P2-03: executedAt tokens captured at claim time (aligned by index).
+  claimTokens?: readonly string[]
+): Promise<void> {
+  if (!envelope.previewReceipt || envelope.dryRun) return
+  const receiptId = envelope.previewReceipt
+  const claimIds =
+    indices && indices.length > 0
+      ? indices.map((index) => receiptClaimCommandId(tenantScope, `${receiptId}:${index}`))
+      : [receiptClaimCommandId(tenantScope, receiptId)]
+  try {
+    for (const claimId of claimIds) {
+      if (outcome === 'success') {
+        await commandsRepository.insertProcessedCommand({
+          db: ctx.db,
+          commandId: claimId,
+          envelope,
+          status: 'success',
+          tenantScope,
+          result: { previewReceiptClaim: true },
+          executedAt: new Date().toISOString(),
+        })
+      } else {
+        await commandsRepository.deleteCommandSlot({
+          db: ctx.db,
+          commandId: claimId,
+          tenantScope,
+          expectedExecutedAt: claimTokens?.[claimIds.indexOf(claimId)],
+        })
+      }
+    }
+  } catch (err) {
+    logger.warn('preview_receipt_claim_settle_failed', {
+      outcome,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
+const RECEIPT_CLAIM_CONFLICT_MESSAGE =
+  'Preview receipt is being consumed by a concurrent execution; retry after it completes'
 
 async function consumeReceiptSafely(
   receiptId: string | undefined,
   kv: KVNamespace | undefined,
-  tenantScope: string | null
+  tenantScope: string | null,
+  indices?: readonly number[]
 ): Promise<void> {
   if (!receiptId) return
   try {
-    await markPreviewReceiptConsumed(receiptId, kv, tenantScope ?? undefined)
+    await markPreviewReceiptConsumed(receiptId, kv, tenantScope ?? undefined, indices)
   } catch (receiptErr) {
     logger.warn('preview_receipt_consumption_failed', {
       receiptId,
@@ -763,20 +1085,15 @@ async function recordChangeLogStage(
   tenantScope: string | null
 ): Promise<void> {
   if (!handlerResult.auditEntries || handlerResult.auditEntries.length === 0) return
-  try {
-    await recordChangeLog(ctx.db, commandId, handlerResult.auditEntries, tenantScope)
-    publishSyncEvent(
-      {
-        type: 'change',
-        timestamp: new Date().toISOString(),
-      },
-      ctx.syncChannel
-    )
-  } catch (err) {
-    logger.error('changelog_recording_failed', {
-      error: err instanceof Error ? err.message : String(err),
-    })
-  }
+  // R32 P2 (CMD-F1): changelog rows land in recordCommand's atomic batch;
+  // finalize only announces the committed change.
+  publishSyncEvent(
+    {
+      type: 'change',
+      timestamp: new Date().toISOString(),
+    },
+    ctx.syncChannel
+  )
 }
 
 async function resolveCacheTagsStage(
@@ -989,9 +1306,9 @@ async function handlePostExecution(
   commandId: string,
   handlerResult: CommandHandlerResult,
   tenantScope: string | null,
-  opts?: { cacheTags?: string[]; outboxEventId?: string }
+  opts?: { cacheTags?: string[]; outboxEventId?: string; receiptIndices?: readonly number[] }
 ): Promise<void> {
-  await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx))
+  await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx), opts?.receiptIndices)
 
   await recordChangeLogStage(ctx, commandId, handlerResult, tenantScope)
 
@@ -1012,7 +1329,13 @@ async function recordFailedCommand(
   tenantScope: string | null,
   error: { code: string; message: string }
 ): Promise<void> {
-  await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, { error })
+  // R42 PE-137: retryable failures release the slot (see
+  // RETRYABLE_REPLAY_CODES) instead of terminalizing the key.
+  if (RETRYABLE_REPLAY_CODES.has(error.code)) {
+    await releaseReservedSlot(ctx, commandId, tenantScope)
+  } else {
+    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, { error })
+  }
   incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 }
 
@@ -1055,8 +1378,29 @@ async function executeDryRun(
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'
+    // R15 P2-3 (MAIN/SAAS parity): bounds rejections keep their 400
+    // contract instead of surfacing as 500 DRY_RUN_ERROR; slot cleanup
+    // is fenced on the claim-time executedAt (R10 P1-01) so a late
+    // failure cannot delete another execution's reservation.
+    const boundsRejection = (err as { code?: unknown } | null)?.code === 'BAD_REQUEST'
+    const error = boundsRejection
+      ? { code: 'BAD_REQUEST', message }
+      : { code: 'DRY_RUN_ERROR', message }
     incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-    return { error: { code: 'DRY_RUN_ERROR', message } }
+    try {
+      const held = await commandsRepository.findById(ctx.db, commandId, tenantScope)
+      if (held?.status === 'pending') {
+        await commandsRepository.deleteCommandSlot({
+          db: ctx.db,
+          commandId,
+          tenantScope,
+          expectedExecutedAt: held.executedAt,
+        })
+      }
+    } catch {
+      // Best-effort cleanup; never mask the outcome.
+    }
+    return { error }
   }
 }
 
@@ -1101,6 +1445,29 @@ async function buildOutboxForSuccess(
           commandId,
         },
       ]
+      // R5 P2 #35: create-as-published also live-emits entry.published
+      // (post-execution, below) — that second event needs its OWN durable
+      // outbox row (`${outboxEventId}:published`, matching the live emit's
+      // derived id) or a crash between commit and emit loses it while
+      // entry.created replays fine.
+      if (
+        envelope.type === 'createEntry' &&
+        (handlerResult.data as { status?: unknown } | undefined)?.status === 'published'
+      ) {
+        const publishedEventId = `${outboxEventId}:published`
+        outboxEntries.push({
+          eventId: publishedEventId,
+          eventType: 'entry.published',
+          payload: {
+            event: 'entry.published',
+            metadata: { ...derived.metadata, outboxEventId: publishedEventId },
+            after: derived.after ?? null,
+            before: null,
+          },
+          tenantScope: tenantScope ?? 'global',
+          commandId,
+        })
+      }
     }
   } catch (err) {
     logger.error('webhook_outbox_build_failed', {
@@ -1110,19 +1477,61 @@ async function buildOutboxForSuccess(
   return { outboxEventId, outboxEntries, precomputedCacheTags }
 }
 
-function resolveCommandIdentity(
+async function resolveCommandIdentity(
   envelope: CommandEnvelope,
-  contextIdempotencyKey?: string
-): { idempotencyKey: string | undefined; commandId: string } {
-  const idempotencyKey = envelope.idempotencyKey || contextIdempotencyKey
+  contextIdempotencyKey?: string,
+  tenantScope?: string | null,
+  kv?: KVNamespace,
+  db?: Database
+): Promise<{ idempotencyKey: string | undefined; commandId: string }> {
+  let idempotencyKey = envelope.idempotencyKey || contextIdempotencyKey
+  // R5 P2 + R8 P1#1 (MAIN parity): positional receipt slot (was always 0).
+  // Dry-runs stay keyless. R25 A05: identical commands hash alike — walk
+  // every matching position and take the first free ledger slot.
+  if (!idempotencyKey && !envelope.dryRun && envelope.previewReceipt) {
+    const candidates = await findReceiptCommandIndices(
+      envelope.previewReceipt,
+      kv,
+      tenantScope ?? undefined,
+      envelope
+    ).catch(() => [] as number[])
+    let receiptIndex = candidates[0] ?? 0
+    if (db) {
+      for (const index of candidates) {
+        const candidateKey = await deriveAiCommandIdempotencyKey(envelope.previewReceipt, index)
+        const slotCommandId = tenantScope ? `${tenantScope}:idem_${candidateKey}` : `idem_${candidateKey}`
+        const existing = await commandsRepository
+          .findById(db, slotCommandId, tenantScope ?? null)
+          .catch(() => null)
+        if (!existing || existing.status === 'dry_run') {
+          receiptIndex = index
+          break
+        }
+      }
+    }
+    idempotencyKey = await deriveAiCommandIdempotencyKey(envelope.previewReceipt, receiptIndex)
+  }
   return {
     idempotencyKey,
-    commandId: idempotencyKey ? `idem_${idempotencyKey}` : crypto.randomUUID(),
+    // R6 P1 parity (MAIN idempotencyCommandId): tenant-namespaced slot id —
+    // a bare idem_<key> collides across scopes on the PK-only ledger, and
+    // the reserveCommandSlot contract already documents the prefix.
+    commandId: idempotencyKey
+      ? tenantScope
+        ? `${tenantScope}:idem_${idempotencyKey}`
+        : `idem_${idempotencyKey}`
+      : crypto.randomUUID(),
   }
 }
 
 function scopedTenantScope(ctx: CommandContext): string | null {
-  return ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
+  // R6 P1 parity (MAIN): ctx.tenantScope wins — MCP/imports set tenantScope
+  // without syncChannel and must not land in the global partition.
+  // R32 P2 (CMD-F2): normalize the DO 'global' scope to null (MAIN parity) —
+  // tenantScope='global' changelog matched neither pull partition.
+  const scope =
+    ctx.tenantScope ?? (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null)
+  return scope === 'global' ? null : scope
 }
 
 async function finalizeCommand(
@@ -1151,6 +1560,47 @@ function failedResult(
   }
 }
 
+/**
+ * Stale-slot takeover (MAIN parity): a `pending` row older than the lease
+ * belongs to a crashed/killed invocation — no live holder can still own it.
+ * The single-statement CAS in takeOverStaleCommandSlot decides the winner;
+ * only the winner executes. Fresh pending rows keep the CONCURRENT_REQUEST
+ * answer untouched. Without this, a worker killed between reserve and
+ * finalize wedged its idempotency key forever (CONCURRENT_REQUEST forever,
+ * sync client burns its retry budget then conflicts).
+ */
+async function tryTakeOverStaleSlot(args: {
+  db: Database
+  commandId: string
+  envelope: CommandEnvelope
+  tenantScope: string | null
+  cached: CommandResult
+}): Promise<boolean> {
+  const { cached } = args
+  if (cached.error?.code !== 'CONCURRENT_REQUEST' || typeof cached.executedAt !== 'string') {
+    return false
+  }
+  if (!commandsRepository.isCommandSlotStale(cached.executedAt)) return false
+  const won = await commandsRepository
+    .takeOverStaleCommandSlot({
+      db: args.db,
+      commandId: args.commandId,
+      tenantScope: args.tenantScope,
+      staleExecutedAt: cached.executedAt,
+    })
+    .catch(() => false)
+  if (!won) return false
+  logger.warn('command_stale_slot_taken_over', {
+    commandId: args.commandId,
+    commandType: args.envelope.type,
+    tenantScope: args.tenantScope,
+    staleExecutedAt: cached.executedAt,
+    staleAgeMs: Date.now() - Date.parse(cached.executedAt),
+  })
+  incrementMetric('command_stale_slot_takeover_total', { type: args.envelope.type })
+  return true
+}
+
 async function claimIdempotency(
   ctx: CommandContext,
   commandId: string,
@@ -1158,23 +1608,128 @@ async function claimIdempotency(
   tenantScope: string | null,
   defaultFailureCode: string
 ): Promise<CommandResult | null> {
-  const cached = await checkIdempotency(ctx.db, commandId, envelope, defaultFailureCode)
-  if (cached) return cached
+  const cached = await checkIdempotency(ctx.db, commandId, envelope, defaultFailureCode, receiptScope(ctx))
+  if (cached) {
+    // R6 P2 (MAIN parity): reclaim a terminal dry_run slot for a real run.
+    if (cached.status === 'dry_run' && !envelope.dryRun && typeof cached.executedAt === 'string') {
+      const won = await commandsRepository
+        .takeOverStaleCommandSlot({
+          db: ctx.db,
+          commandId,
+          tenantScope,
+          staleExecutedAt: cached.executedAt,
+          allowStatuses: ['dry_run'],
+          ignoreStaleness: true,
+        })
+        .catch(() => false)
+      if (won) {
+        logger.warn('command_dry_run_slot_reclaimed', { commandId, commandType: envelope.type, tenantScope })
+        incrementMetric('command_dry_run_slot_reclaim_total', { type: envelope.type })
+        return null
+      }
+      return (await checkIdempotency(ctx.db, commandId, envelope, defaultFailureCode, receiptScope(ctx))) ?? cached
+    }
+    if (await tryTakeOverStaleSlot({ db: ctx.db, commandId, envelope, tenantScope, cached })) {
+      return null
+    }
+    return cached
+  }
 
   try {
-    await commandsRepository.insertProcessedCommand({
+    // R4 P2: PLAIN INSERT reservation (MAIN R6-D parity). The upserting
+    // insertProcessedCommand made both racers "hold" the slot, so concurrent
+    // same-key submissions double-applied the handler.
+    await commandsRepository.reserveCommandSlot({
       db: ctx.db,
       commandId,
       envelope,
-      status: 'pending',
       tenantScope,
-      result: null,
       executedAt: new Date().toISOString(),
     })
   } catch {
-    return checkIdempotency(ctx.db, commandId, envelope, defaultFailureCode)
+    const concurrent = await checkIdempotency(ctx.db, commandId, envelope, defaultFailureCode, receiptScope(ctx))
+    if (
+      concurrent &&
+      (await tryTakeOverStaleSlot({ db: ctx.db, commandId, envelope, tenantScope, cached: concurrent }))
+    ) {
+      return null
+    }
+    if (concurrent) return concurrent
+    // R6 P2: a dry_run row is invisible to checkIdempotency for real runs —
+    // reclaim it via CAS instead of failing closed forever.
+    if (!envelope.dryRun) {
+      const existingRow = await commandsRepository
+        .findById(ctx.db, commandId, tenantScope)
+        .catch(() => null)
+      if (existingRow?.status === 'dry_run') {
+        const won = await commandsRepository
+          .takeOverStaleCommandSlot({
+            db: ctx.db,
+            commandId,
+            tenantScope,
+            staleExecutedAt: existingRow.executedAt as string,
+            allowStatuses: ['dry_run'],
+            ignoreStaleness: true,
+          })
+          .catch(() => false)
+        if (won) {
+          logger.warn('command_dry_run_slot_reclaimed', { commandId, commandType: envelope.type, tenantScope })
+          incrementMetric('command_dry_run_slot_reclaim_total', { type: envelope.type })
+          return null
+        }
+      }
+    }
+    // R6 P1: reserve threw but no concurrent row is visible — the ledger is
+    // unhealthy (or the row vanished). Fail closed (MAIN reserveIdempotencySlot
+    // parity) instead of falling through to execute unreserved.
+    return failedResult(commandId, envelope.type, {
+      code: 'IDEMPOTENCY_CONFLICT',
+      message: 'Idempotency slot could not be reserved; retry the command',
+    })
   }
   return null
+}
+
+/**
+ * R38 P2: release a pre-handler failure's idempotency reservation instead
+ * of terminalizing it as 'failed' (MAIN parity). Stored failures replay
+ * forever via checkIdempotency, so unknown-command / invalid-receipt
+ * rejections (never reached a handler, often client-fixable) poisoned the
+ * key permanently. Fenced on the pending row's executedAt.
+ */
+async function releaseReservedSlot(
+  ctx: CommandContext,
+  commandId: string,
+  tenantScope: string | null
+): Promise<void> {
+  try {
+    const held = await commandsRepository.findById(ctx.db, commandId, tenantScope)
+    if (held?.status === 'pending') {
+      await commandsRepository.deleteCommandSlot({
+        db: ctx.db,
+        commandId,
+        tenantScope,
+        expectedExecutedAt: held.executedAt,
+      })
+    }
+  } catch {
+    // Best-effort cleanup; never mask the outcome.
+  }
+}
+
+async function failPreHandlerStage(
+  ctx: CommandContext,
+  commandId: string,
+  envelope: CommandEnvelope,
+  tenantScope: string | null,
+  error: { code: string; message: string },
+  slotReserved: boolean
+): Promise<CommandResult> {
+  if (slotReserved) {
+    await releaseReservedSlot(ctx, commandId, tenantScope)
+    return failedResult(commandId, envelope.type, error)
+  }
+  return failCommandStage(ctx, commandId, envelope, tenantScope, error)
 }
 
 async function failCommandStage(
@@ -1203,7 +1758,8 @@ async function invokeCommandHandler(
   envelope: CommandEnvelope,
   handler: CommandHandler,
   commandId: string,
-  tenantScope: string | null
+  tenantScope: string | null,
+  receiptIndices?: readonly number[]
 ): Promise<CommandResult> {
   const handlerResult = await handler(ctx, envelope.payload, envelope.optimisticVersion)
 
@@ -1229,7 +1785,8 @@ async function invokeCommandHandler(
       tenantScope,
       handlerResult.data,
       handlerResult.auditEntries,
-      outboxEntries
+      outboxEntries,
+      handlerResult.auditEntries
     )
   } catch (err) {
     // Record-after-commit (ticket 39, MAIN W5-08 parity): the handler
@@ -1244,11 +1801,54 @@ async function invokeCommandHandler(
       error: err instanceof Error ? err.message : String(err),
     })
     incrementMetric('command_record_failed_total', { type: envelope.type })
+    // R10 P1-02: retry the full record once, then terminalize with a
+    // bare ledger write. Leaving the slot 'pending' lets a post-lease
+    // takeover RE-EXECUTE the committed handler (duplicate effects);
+    // a bare success row (audit/outbox lost, loudly logged) is the
+    // lesser evil by a wide margin.
+    try {
+      await recordCommand(
+        ctx.db,
+        commandId,
+        envelope,
+        'success',
+        tenantScope,
+        handlerResult.data,
+        handlerResult.auditEntries,
+        outboxEntries,
+        handlerResult.auditEntries
+      )
+    } catch (retryErr) {
+      await commandsRepository
+        .insertProcessedCommand({
+      db: ctx.db,
+      commandId,
+      envelope,
+      status: 'success',
+      tenantScope,
+      result: handlerResult.data,
+      executedAt: new Date().toISOString(),
+        })
+        .catch((fallbackErr: unknown) => {
+      logger.error('command_record_fallback_failed', {
+        commandId,
+        commandType: envelope.type,
+        tenantScope: tenantScope ?? undefined,
+        error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
+      })
+        })
+      logger.error('command_record_retry_failed', {
+        commandId,
+        commandType: envelope.type,
+        error: retryErr instanceof Error ? retryErr.message : String(retryErr),
+      })
+    }
   }
 
   await handlePostExecution(ctx, envelope, commandId, handlerResult, tenantScope, {
     cacheTags: precomputedCacheTags,
     outboxEventId: outboxEntries.length > 0 ? outboxEventId : undefined,
+    receiptIndices,
   })
 
   incrementMetric('command_runs_total', { type: envelope.type, status: 'success' })
@@ -1270,9 +1870,11 @@ async function handleCommandThrow(
   err: unknown
 ): Promise<CommandResult> {
   const replay = idempotencyKey
-    ? await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
+    ? await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED', receiptScope(ctx))
     : null
-  if (replay) return replay
+  // R7 P2 (MAIN parity): own-pending CONCURRENT_REQUEST must fall through
+  // so the slot terminalizes as INTERNAL_ERROR instead of wedging 5m.
+  if (replay && replay.error?.code !== 'CONCURRENT_REQUEST') return replay
 
   const message = err instanceof Error ? err.message : 'Unknown error'
   const errorResult = failedResult(commandId, envelope.type, { code: 'INTERNAL_ERROR', message })
@@ -1292,8 +1894,8 @@ async function executeSingleCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
-  const { idempotencyKey, commandId } = resolveCommandIdentity(envelope, ctx.idempotencyKey)
   const tenantScope = scopedTenantScope(ctx)
+  const { idempotencyKey, commandId } = await resolveCommandIdentity(envelope, ctx.idempotencyKey, tenantScope, ctx.kv, ctx.db)
   const hookContext = buildPluginHookContext(ctx, envelope)
   await runPluginHookSafely('beforeCommand', hookContext)
 
@@ -1304,19 +1906,42 @@ async function executeSingleCommand(
 
   const handler = handlers[envelope.type]
   if (!handler) {
-    const unknown = await failCommandStage(ctx, commandId, envelope, tenantScope, {
-      code: 'UNKNOWN_COMMAND',
-      message: `No handler registered for command type '${envelope.type}'`,
-    })
+    const unknown = await failPreHandlerStage(
+      ctx, commandId, envelope, tenantScope,
+      {
+        code: 'UNKNOWN_COMMAND',
+        message: `No handler registered for command type '${envelope.type}'`,
+      },
+      Boolean(idempotencyKey)
+    )
     return finalizeCommand(hookContext, unknown)
   }
 
   const receiptCheck = await verifyReceiptSafely(envelope, [envelope], ctx, receiptScope(ctx))
   if (!receiptCheck.valid) {
-    const rejected = await failCommandStage(ctx, commandId, envelope, tenantScope, {
-      code: 'INVALID_PREVIEW_RECEIPT',
-      message: receiptCheck.message ?? 'Preview receipt verification failed',
-    })
+    const rejected = await failPreHandlerStage(
+      ctx, commandId, envelope, tenantScope,
+      {
+        code: 'INVALID_PREVIEW_RECEIPT',
+        message: receiptCheck.message ?? 'Preview receipt verification failed',
+      },
+      Boolean(idempotencyKey)
+    )
+    return finalizeCommand(hookContext, rejected)
+  }
+
+  const receiptIndices = receiptCheck.receiptIndices
+  // R7 P1: claim the receipt atomically before any handler runs.
+  const claimTokens = await claimPreviewReceipt(ctx, envelope, tenantScope, receiptIndices)
+  if (!claimTokens) {
+    const rejected = await failPreHandlerStage(
+      ctx, commandId, envelope, tenantScope,
+      {
+        code: 'INVALID_PREVIEW_RECEIPT',
+        message: RECEIPT_CLAIM_CONFLICT_MESSAGE,
+      },
+      Boolean(idempotencyKey)
+    )
     return finalizeCommand(hookContext, rejected)
   }
 
@@ -1327,18 +1952,21 @@ async function executeSingleCommand(
 
   let outcome: CommandResult
   try {
-    outcome = await invokeCommandHandler(ctx, envelope, handler, commandId, tenantScope)
+    outcome = await invokeCommandHandler(ctx, envelope, handler, commandId, tenantScope, receiptIndices)
   } catch (err) {
     outcome = await handleCommandThrow(ctx, envelope, commandId, tenantScope, idempotencyKey, err)
   }
+  await settlePreviewReceiptClaim(ctx, envelope, tenantScope, outcome.status === 'success' ? 'success' : 'failed', receiptIndices, claimTokens)
   return finalizeCommand(hookContext, outcome)
 }
 
-function summarizeSubResults(subResults: CommandResult[]) {
+function summarizeSubResults(subResults: CommandResult[], totalCommands?: number) {
   return {
     subResults: subResults as unknown as Record<string, unknown>[],
-    totalCommands: subResults.length,
-    completedCommands: subResults.filter((r) => r.status === 'success' || r.status === 'dry_run').length,
+    // R15 P3-1 (MAIN parity): report the SUBMITTED count so a transaction
+    // aborted early (short subResults) cannot claim a smaller total.
+    totalCommands: totalCommands ?? subResults.length,
+    completedCommands: subResults.filter((r) => r.status === 'success').length,
     failedCommands: subResults.filter((r) => r.status === 'failed').length,
   }
 }
@@ -1451,25 +2079,36 @@ async function runSubCommands(
   ctx: CommandContext,
   subEnvelopes: CommandEnvelope[],
   transactionId: string,
-  parentDryRun: boolean | undefined
+  parentDryRun: boolean | undefined,
+  // R5 P2 (MAIN R7-F1 parity): sub-slots derive as `<parentKey>:<index>` so a
+  // replayed transaction finds each committed sub instead of re-running it.
+  parentIdempotencyKey?: string
 ): Promise<{ subResults: CommandResult[]; allSucceeded: boolean }> {
   const subResults: CommandResult[] = []
   let allSucceeded = true
 
-  for (const subEnvelope of subEnvelopes) {
+  for (const [index, subEnvelope] of subEnvelopes.entries()) {
     const enrichedEnvelope: CommandEnvelope = {
       ...subEnvelope,
       dryRun: parentDryRun ? true : subEnvelope.dryRun,
       transactionId,
       previewReceipt: undefined,
+      ...(parentIdempotencyKey
+        ? { idempotencyKey: `${parentIdempotencyKey}:${index}` }
+        : {}),
     }
 
     const result = await executeSingleCommand(ctx, enrichedEnvelope)
     subResults.push(result)
 
-    if (result.status === 'failed') {
+    // R7 P1 (MAIN parity): only 'success' advances an executing saga — a
+    // 'dry_run' sub persists nothing, so counting it as success reported a
+    // transaction that mutated nothing, spent the receipt, and dropped the
+    // sub silently. Under an explicit parent preview dry_run IS terminal.
+    const terminal = result.status === 'success' || (parentDryRun === true && result.status === 'dry_run')
+    if (!terminal) {
       allSucceeded = false
-      break // Stop executing remaining commands on first failure
+      break // Stop executing remaining commands on first non-terminal outcome
     }
   }
 
@@ -1497,8 +2136,9 @@ async function recordTransactionStage(
     await recordCommand(ctx.db, transactionId, envelope, status, tenantScope, summary)
   } catch (err) {
     if (idempotencyKey) {
-      const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
-      if (cached) return cached
+      const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED', receiptScope(ctx))
+      // R7 P2: own-pending CONCURRENT must not mask the saga record failure.
+      if (cached && cached.error?.code !== 'CONCURRENT_REQUEST') return cached
     }
     logger.error('transaction_saga_record_failed', {
       transactionId,
@@ -1512,18 +2152,25 @@ function buildTransactionResult(
   transactionId: string,
   status: 'success' | 'failed' | 'dry_run',
   summary: TransactionSummary,
-  allSucceeded: boolean
+  allSucceeded: boolean,
+  preview?: { diff: Record<string, unknown>[]; previewReceipt?: string },
+  previewRequested?: boolean
 ): CommandResult {
   return {
     commandId: transactionId,
     type: 'transaction',
     status,
     data: summary,
+    diff: preview?.diff,
+    previewReceipt: preview?.previewReceipt,
     error: allSucceeded
       ? undefined
       : {
           code: 'TRANSACTION_FAILED',
-          message: `Transaction failed: ${summary.failedCommands} command(s) failed. Note: D1 does not support rollback — completed sub-commands were persisted.`,
+          message:
+            status === 'dry_run' || preview || previewRequested
+              ? `Transaction preview failed: ${summary.failedCommands} command(s) were rejected. Nothing was applied — this was a preview.`
+              : `Transaction failed: ${summary.failedCommands} command(s) failed. Note: D1 does not support rollback — completed sub-commands were persisted.`,
         },
     executedAt: new Date().toISOString(),
   }
@@ -1553,11 +2200,14 @@ async function handleTransaction(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
-  const { idempotencyKey, commandId: transactionId } = resolveCommandIdentity(
-    envelope,
-    ctx.idempotencyKey
-  )
   const tenantScope = scopedTenantScope(ctx)
+  const { idempotencyKey, commandId: transactionId } = await resolveCommandIdentity(
+    envelope,
+    ctx.idempotencyKey,
+    tenantScope,
+    ctx.kv,
+    ctx.db
+  )
   const hookContext = buildPluginHookContext(ctx, envelope)
   await runPluginHookSafely('beforeCommand', hookContext)
 
@@ -1575,7 +2225,16 @@ async function handleTransaction(
   const payload = envelope.payload as { commands?: CommandEnvelope[] }
 
   const invalid = validateTransactionPayload(payload, transactionId)
-  if (invalid) return finalizeCommand(hookContext, invalid)
+  if (invalid) {
+    // R5 P2 + R39 P2 (MAIN parity): release the reserved slot on
+    // pre-execution failure — returning bare wedged the key at 'pending'
+    // (CONCURRENT_REQUEST), terminalizing 'failed' replay-poisoned it.
+    const failed = await failPreHandlerStage(ctx, transactionId, envelope, tenantScope, {
+      code: invalid.error?.code ?? 'VALIDATION_ERROR',
+      message: invalid.error?.message ?? 'Invalid transaction payload',
+    }, Boolean(idempotencyKey))
+    return finalizeCommand(hookContext, failed)
+  }
   const rawSubEnvelopes = payload.commands as CommandEnvelope[]
 
   // Sub-envelope actors are caller-controlled JSON. A sub claiming a machine
@@ -1591,20 +2250,25 @@ async function handleTransaction(
         typeof claimedActor.userId !== 'string' ||
         typeof claimedActor.source !== 'string'
       ) {
-        const invalidActorResult = await failCommandStage(ctx, transactionId, envelope, tenantScope, {
+        const invalidActorResult = await failPreHandlerStage(ctx, transactionId, envelope, tenantScope, {
           code: 'VALIDATION_ERROR',
           message: `Invalid actor on command envelope at index ${index}`,
-        })
+        }, Boolean(idempotencyKey))
         return finalizeCommand(hookContext, invalidActorResult)
       }
+      // R27 P2 (contract kept): the strict userId+source compare stays —
+      // legitimate receipt replays are re-owned to the server actor at
+      // mint (preview-receipt.service stores normalized envelopes) and at
+      // the ai.service/MCP replay boundaries before reaching the engine,
+      // so a mismatch here is a genuine spoof claim, not a staged replay.
       if (
         claimedActor.userId !== envelope.actor?.userId ||
         claimedActor.source !== envelope.actor?.source
       ) {
-        const forbiddenResult = await failCommandStage(ctx, transactionId, envelope, tenantScope, {
+        const forbiddenResult = await failPreHandlerStage(ctx, transactionId, envelope, tenantScope, {
           code: 'FORBIDDEN',
           message: `Transaction sub-command at index ${index} claims actor '${claimedActor.userId}/${claimedActor.source}' which does not match the transaction actor`,
-        })
+        }, Boolean(idempotencyKey))
         return finalizeCommand(hookContext, forbiddenResult)
       }
     }
@@ -1617,20 +2281,31 @@ async function handleTransaction(
   for (const subEnvelope of subEnvelopes) {
     const subAuthorization = await authorizeCommandExecution(ctx, subEnvelope)
     if (!subAuthorization.allowed) {
-      const deniedResult = await failCommandStage(ctx, transactionId, envelope, tenantScope, {
+      const deniedResult = await failPreHandlerStage(ctx, transactionId, envelope, tenantScope, {
         code: 'FORBIDDEN',
         message: subAuthorization.message,
-      })
+      }, Boolean(idempotencyKey))
       return finalizeCommand(hookContext, deniedResult)
     }
   }
 
-  const receiptCheck = await verifyReceiptSafely(envelope, subEnvelopes, ctx, receiptScope(ctx))
+  const receiptCheck = await verifyTransactionReceiptSafely(envelope, subEnvelopes, ctx, receiptScope(ctx))
   if (!receiptCheck.valid) {
-    const rejected = await failCommandStage(ctx, transactionId, envelope, tenantScope, {
+    const rejected = await failPreHandlerStage(ctx, transactionId, envelope, tenantScope, {
       code: 'INVALID_PREVIEW_RECEIPT',
       message: receiptCheck.message ?? 'Preview receipt verification failed',
-    })
+    }, Boolean(idempotencyKey))
+    return finalizeCommand(hookContext, rejected)
+  }
+
+  const receiptIndices = receiptCheck.receiptIndices
+  // R7 P1: claim the transaction receipt before any sub executes.
+  const claimTokens = await claimPreviewReceipt(ctx, envelope, tenantScope, receiptIndices)
+  if (!claimTokens) {
+    const rejected = await failPreHandlerStage(ctx, transactionId, envelope, tenantScope, {
+      code: 'INVALID_PREVIEW_RECEIPT',
+      message: RECEIPT_CLAIM_CONFLICT_MESSAGE,
+    }, Boolean(idempotencyKey))
     return finalizeCommand(hookContext, rejected)
   }
 
@@ -1638,37 +2313,113 @@ async function handleTransaction(
     ctx,
     subEnvelopes,
     transactionId,
-    envelope.dryRun
+    envelope.dryRun,
+    idempotencyKey
   )
   const status = resolveTransactionStatus(allSucceeded, envelope.dryRun)
-  const summary = summarizeSubResults(subResults)
+  const summary = summarizeSubResults(subResults, subEnvelopes.length)
 
-  const replayed = await recordTransactionStage(
+  // R7 P2 (MAIN parity): a previewed transaction mints an execution receipt
+  // over the PARENT envelope — the primary staging shape
+  // verifyTransactionReceiptSafely tries first — and flattens the per-sub
+  // previews into one index-prefixed diff. Without this the tx preview
+  // receipt was dead: per-sub receipts are minted over enriched sub
+  // envelopes (previewReceipt stripped) and never verify on replay.
+  const previewed =
+    envelope.dryRun === true && allSucceeded && subResults.every((r) => r.status === 'dry_run')
+  let previewReceiptId: string | undefined
+  let aggregatedDiff: Record<string, unknown>[] | undefined
+  if (previewed) {
+    aggregatedDiff = []
+    for (const [index, subResult] of subResults.entries()) {
+      for (const entry of subResult.diff ?? []) {
+        aggregatedDiff.push({ ...entry, field: `[${index}].${String(entry.field ?? '')}` })
+      }
+    }
+    try {
+      const receipt = await createPreviewReceipt({
+        commands: [envelope],
+        userId: envelope.actor.userId,
+        tenantId: receiptScope(ctx) ?? undefined,
+        kv: ctx.kv,
+      })
+      previewReceiptId = receipt.receiptId
+    } catch (receiptErr) {
+      logger.warn('transaction_preview_receipt_failed', {
+        transactionId,
+        error: receiptErr instanceof Error ? receiptErr.message : String(receiptErr),
+      })
+    }
+  }
+  const storedSummary = previewed
+    ? { ...summary, diff: aggregatedDiff, previewReceipt: previewReceiptId }
+    : summary
+
+  // R10 P1-01: a previewed (dry-run) transaction that failed frees its
+  // slot instead of terminalizing the key as 'failed'.
+  let replayed: CommandResult | null = null
+  if (!(envelope.dryRun && status === 'failed')) {
+    replayed = await recordTransactionStage(
     ctx,
     envelope,
     transactionId,
     tenantScope,
     status,
-    summary,
+    storedSummary as TransactionSummary,
     idempotencyKey
-  )
+    )
+  } else {
+    const held = await commandsRepository.findById(ctx.db, transactionId, tenantScope).catch(() => null)
+    if (held?.status === 'pending') {
+      await commandsRepository
+        .deleteCommandSlot({
+          db: ctx.db,
+          commandId: transactionId,
+          tenantScope,
+          expectedExecutedAt: held.executedAt,
+        })
+        .catch(() => undefined)
+    }
+  }
+  await settlePreviewReceiptClaim(ctx, envelope, tenantScope, allSucceeded && !envelope.dryRun ? 'success' : 'failed', receiptIndices, claimTokens)
   if (replayed) return finalizeCommand(hookContext, replayed)
 
   if (allSucceeded && !envelope.dryRun) {
-    await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx))
+    await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx), receiptIndices)
   }
 
   return finalizeCommand(
     hookContext,
-    buildTransactionResult(transactionId, status, summary, allSucceeded)
+    buildTransactionResult(
+      transactionId,
+      status,
+      summary,
+      allSucceeded,
+      previewed ? { diff: aggregatedDiff ?? [], previewReceipt: previewReceiptId } : undefined,
+      envelope.dryRun === true
+    )
   )
 }
 
 
 export async function executeCommand(
   ctx: CommandContext,
-  envelope: CommandEnvelope
+  rawEnvelope: CommandEnvelope
 ): Promise<CommandResult> {
+  // Defense in depth: transactionId is engine-internal (set only on the
+  // sub-commands handleTransaction constructs). A caller-supplied top-level
+  // transactionId must never inherit the sub-command exemptions in the
+  // actorless/receipt gates, whatever surface forwarded the envelope.
+  const envelope: CommandEnvelope =
+    rawEnvelope.transactionId &&
+    rawEnvelope.type !== 'transaction' &&
+    // The one legitimate top-level correlation is ai.service's receipt-id
+    // carrier (source 'ai' with a real actor userId; static-key MCP alike).
+    // Anything else — above all an actorless gated source — is a forgery
+    // attempt against the sub-command exemptions and is stripped.
+    !(rawEnvelope.actor?.source === 'ai' && rawEnvelope.actor?.userId)
+      ? { ...rawEnvelope, transactionId: undefined }
+      : rawEnvelope
   // Executor-side RBAC before any reservation/hook side effects: gated sources
   // ('admin'/'ai'/'sync') must hold a mutation ability regardless of surface.
   const authorization = await authorizeCommandExecution(ctx, envelope)

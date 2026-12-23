@@ -1,8 +1,12 @@
 import { and, count, desc, eq, inArray, isNotNull, isNull, like, lt, or, sql } from 'drizzle-orm'
+import { inTextList } from '@/database/text-list'
+import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import { clampCount } from '@/shared/utils/pagination'
 import type { Database } from '@/database/db'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
+import { collections, entries } from '@/database/schema'
+import { buildPublicVisibilityConditions } from '@/entries/visibility'
 
 export type AssetRow = typeof assets.$inferSelect
 export type AssetVariantRow = typeof assetVariants.$inferSelect
@@ -80,6 +84,10 @@ function likeLiteral(column: typeof assets.filename | typeof assets.mimeType, pa
   return sql`${column} LIKE ${pattern} ESCAPE ${LIKE_ESCAPE_CHAR}`
 }
 
+function escapeLikeLiteral(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `${LIKE_ESCAPE_CHAR}${char}`)
+}
+
 export const assetsRepository = {
   async createAsset(db: Database, data: typeof assets.$inferInsert): Promise<AssetRow> {
     const rows = await db
@@ -148,18 +156,31 @@ export const assetsRepository = {
   async findAll(
     db: Database,
     tenantId?: string,
-    options: { limit?: number } = {}
+    options: { limit?: number; deletedOnly?: boolean } = {}
   ): Promise<AssetWithVariants[]> {
     const tenantScope = resolveTenantScope(tenantId)
     const limit = clampCount(options.limit, 100, 100)
     const assetRows = await db
       .select()
       .from(assets)
-      .where(and(eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+      .where(
+        and(
+          eq(assets.tenantId, tenantScope),
+          options.deletedOnly === true ? isNotNull(assets.deletedAt) : isNull(assets.deletedAt)
+        )
+      )
       .orderBy(desc(assets.createdAt))
-      .limit(limit)
+      .limit(limit + 1)
       .all()
     if (assetRows.length === 0) return []
+    // R38 P3 (MAIN parity): limit+1 sentinel — past-100 tails were silently
+    // invisible in admin lists; truncation is now loud (warn + metric).
+    const truncated = assetRows.length > limit
+    const visibleRows = truncated ? assetRows.slice(0, limit) : assetRows
+    if (truncated) {
+      incrementMetric('assets_list_truncated_total', {})
+      logger.warn('assets_list_truncated', { tenantId: tenantScope, limit })
+    }
 
     const variants = await db
       .select()
@@ -167,12 +188,12 @@ export const assetsRepository = {
       .where(
         inArray(
           assetVariants.assetId,
-          assetRows.map((asset) => asset.id)
+          visibleRows.map((asset) => asset.id)
         )
       )
       .all()
     const variantsByAssetId = groupVariantsByAssetId(variants)
-    return assetRows.map((asset) => ({
+    return visibleRows.map((asset) => ({
       ...asset,
       variants: variantsByAssetId.get(asset.id) ?? [],
     }))
@@ -201,6 +222,61 @@ export const assetsRepository = {
       .where(eq(assetVariants.assetId, id))
       .all()
     return { ...asset, variants }
+  },
+
+  /**
+   * True when a publicly visible entry in this tenant references the
+   * asset by id or filename in its data JSON. Public variant delivery is
+   * gated on this check: assets have no visibility column, so without it
+   * draft-only media is anonymously servable by slug+UUID. (MAIN parity.)
+   */
+  async hasPublishedReference(
+    db: Database,
+    args: { assetId: string; filename?: string; tenantId: string }
+  ): Promise<boolean> {
+    const tenantScope = resolveTenantScope(args.tenantId)
+    const likeConditions: ReturnType<typeof sql>[] = []
+    if (args.assetId) {
+      // IDs are unique tokens: a plain substring match is sound.
+      likeConditions.push(
+        sql`${entries.data} LIKE ${`%${escapeLikeLiteral(args.assetId)}%`} ESCAPE ${LIKE_ESCAPE_CHAR}`
+      )
+    }
+    if (args.filename) {
+      // Filenames are NOT unique tokens: a bare `%filename%` matched any
+      // published text containing the substring (a draft `hero.jpg` went
+      // public because a published entry mentioned `my-hero.jpg`). Require
+      // a path-segment boundary or an exact JSON string value instead.
+      const escaped = escapeLikeLiteral(args.filename)
+      // Boundary prefixes seen in real references: URL path, JSON string,
+      // single-quoted attr, markdown/css paren, srcset space, Windows path.
+      // (The backslash needle is doubled: ESCAPE '\\' makes '\\\\' a literal.)
+      // PE-256: bare-space prefix removed — prose mentioning the filename
+      // (" hero.jpg") unlocked draft assets. srcset continuations are
+      // covered by the ', ' separator; attr starts by the quote prefixes.
+      for (const prefix of ['/', "'", '(', ', ', '\\\\']) {
+        likeConditions.push(
+          sql`${entries.data} LIKE ${`%${prefix}${escaped}%`} ESCAPE ${LIKE_ESCAPE_CHAR}`
+        )
+      }
+      likeConditions.push(
+        sql`${entries.data} LIKE ${`%\"${escaped}\"%`} ESCAPE ${LIKE_ESCAPE_CHAR}`
+      )
+    }
+    if (likeConditions.length === 0) return false
+    const rows = await db
+      .select({ id: entries.id })
+      .from(entries)
+      .innerJoin(collections, eq(entries.collectionId, collections.id))
+      .where(
+        and(
+          eq(collections.tenantId, tenantScope),
+          ...buildPublicVisibilityConditions(new Date().toISOString()),
+          or(...likeConditions)
+        )
+      )
+      .limit(1)
+    return rows.length > 0
   },
 
   async findVariant(
@@ -262,7 +338,7 @@ export const assetsRepository = {
     const existing = await db
       .select({ id: assets.id })
       .from(assets)
-      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+      .where(and(inTextList(assets.id, uniqueIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .all()
     const existingIds = existing.map((row) => row.id)
     if (existingIds.length === 0) return []
@@ -271,7 +347,31 @@ export const assetsRepository = {
     await db
       .update(assets)
       .set({ deletedAt: now, updatedAt: now })
-      .where(and(inArray(assets.id, existingIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+      .where(and(inTextList(assets.id, existingIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+    return existingIds
+  },
+
+  // R38 P2: restore soft-deleted rows (trash view). Objects are retained
+  // by soft-delete, so clearing deletedAt makes the asset live again;
+  // the service cancels any pending GC intents for its keys.
+  async restoreByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
+    if (ids.length === 0) return []
+    const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
+    const tenantScope = resolveTenantScope(tenantId)
+    const existing = await db
+      .select({ id: assets.id })
+      .from(assets)
+      .where(and(inTextList(assets.id, uniqueIds), eq(assets.tenantId, tenantScope), isNotNull(assets.deletedAt)))
+      .all()
+    const existingIds = existing.map((row) => row.id)
+    if (existingIds.length === 0) return []
+
+    const now = new Date().toISOString()
+    await db
+      .update(assets)
+      .set({ deletedAt: null, updatedAt: now })
+      .where(and(inTextList(assets.id, existingIds), eq(assets.tenantId, tenantScope), isNotNull(assets.deletedAt)))
     return existingIds
   },
 
@@ -287,7 +387,7 @@ export const assetsRepository = {
       .all()
     const existingIds = existing.map((row) => row.id)
     if (existingIds.length === 0) return []
-    await db.delete(assets).where(and(inArray(assets.id, existingIds), eq(assets.tenantId, tenantScope)))
+    await db.delete(assets).where(and(inTextList(assets.id, existingIds), eq(assets.tenantId, tenantScope)))
     return existingIds
   },
 
@@ -299,7 +399,7 @@ export const assetsRepository = {
     const assetRows = await db
       .select()
       .from(assets)
-      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+      .where(and(inTextList(assets.id, uniqueIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .all()
     if (assetRows.length === 0) return []
 
@@ -307,10 +407,7 @@ export const assetsRepository = {
       .select()
       .from(assetVariants)
       .where(
-        inArray(
-          assetVariants.assetId,
-          assetRows.map((row) => row.id)
-        )
+        inTextList(assetVariants.assetId, assetRows.map((row) => row.id))
       )
       .all()
 
@@ -334,7 +431,7 @@ export const assetsRepository = {
     const assetRows = await db
       .select()
       .from(assets)
-      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope)))
+      .where(and(inTextList(assets.id, uniqueIds), eq(assets.tenantId, tenantScope)))
       .all()
     if (assetRows.length === 0) return []
 
@@ -342,10 +439,7 @@ export const assetsRepository = {
       .select()
       .from(assetVariants)
       .where(
-        inArray(
-          assetVariants.assetId,
-          assetRows.map((row) => row.id)
-        )
+        inTextList(assetVariants.assetId, assetRows.map((row) => row.id))
       )
       .all()
 

@@ -2,6 +2,9 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
+import { isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import { getCommandExecutionCtx } from '@/commands/commands.controller'
 import { aiImportService } from './imports.service'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 import { logger } from '@/observability/logger'
@@ -15,6 +18,15 @@ function isAiImportReviewEnabled(workerEnv: Env) {
 function aiImportReviewDisabled(set: { status?: unknown }) {
   set.status = 404
   return createErrorEnvelope('AI_IMPORT_REVIEW_DISABLED', 'AI import review is post-launch and disabled in this environment.',)
+}
+
+/**
+ * R18 P2-22 (MAIN parity): the service owns the byte-accurate ceilings;
+ * this maps only those two refusals to 413 so an oversized payload is
+ * not reported as a malformed request. Every other message stays 400.
+ */
+function isPayloadTooLargeMessage(message: string): boolean {
+  return message === 'Source text is too large' || message === 'File is too large'
 }
 
 const SOURCE_PATH_SUFFIX = '/sources'
@@ -178,8 +190,11 @@ export const aiImportsController = new Elysia()
       set.status = 201
       return { success: true as const, data: { source } }
     } catch (err) {
-      set.status = 400
-      return createErrorEnvelope('AI_IMPORT_SOURCE_FAILED', err instanceof Error ? err.message : 'Import source upload failed',)
+      const message = err instanceof Error ? err.message : 'Import source upload failed'
+      const oversized = isPayloadTooLargeMessage(message)
+      if (oversized) incrementMetric('ai_import_source_rejected_total', { reason: 'payload_too_large' })
+      set.status = oversized ? 413 : 400
+      return createErrorEnvelope(oversized ? 'AI_IMPORT_SOURCE_TOO_LARGE' : 'AI_IMPORT_SOURCE_FAILED', message,)
     }
   })
 
@@ -254,6 +269,7 @@ export const aiImportsController = new Elysia()
     const requestPathname = getRequestPathname(request)
     if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
     try {
+      const actorTenantRole = await resolveRequestMembershipRole(db, request, user.id, tenantCtx)
       const result = await aiImportService.dryRunSuggestionSet(
         db,
         kv,
@@ -264,7 +280,9 @@ export const aiImportsController = new Elysia()
           requestId: (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
           pathname: requestPathname,
           method: request.method,
-        }
+        },
+        actorTenantRole,
+        isSuperAdminEmail(user.email, parseSuperAdminEmails(workerEnv?.SUPER_ADMIN_EMAILS), user.emailVerified === true)
       )
       return { success: true as const, data: result }
     } catch (err) {
@@ -282,6 +300,7 @@ export const aiImportsController = new Elysia()
     const requestPathname = getRequestPathname(request)
     if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
     try {
+      const actorTenantRole = await resolveRequestMembershipRole(db, request, user.id, tenantCtx)
       const result = await aiImportService.applySuggestionSet(
         db,
         kv,
@@ -293,6 +312,14 @@ export const aiImportsController = new Elysia()
           requestId: (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
           pathname: requestPathname,
           method: request.method,
+        },
+        actorTenantRole,
+        // Ticket 42 parity: thread env + waitUntil so applied edits to
+        // published rows still index and deferred work survives the request.
+        {
+          env: workerEnv,
+          executionCtx: getCommandExecutionCtx(elysiaCtx),
+          actorSuperAdminByEmail: isSuperAdminEmail(user.email, parseSuperAdminEmails(workerEnv?.SUPER_ADMIN_EMAILS), user.emailVerified === true),
         }
       )
       return { success: true as const, data: result }

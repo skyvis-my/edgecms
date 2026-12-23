@@ -231,6 +231,7 @@ describe('AiChatPanel', () => {
           },
         ],
         explanation: 'Command ready',
+        previewReceipt: 'rcpt_1',
         results: [],
       } as AiCommandResponse)
       .mockResolvedValueOnce({
@@ -258,8 +259,7 @@ describe('AiChatPanel', () => {
     await waitFor(() => {
       expect(mutateAsync).toHaveBeenCalledTimes(2)
       expect(mutateAsync).toHaveBeenNthCalledWith(2, {
-        prompt: 'Create entry',
-        context: undefined,
+        previewReceipt: 'rcpt_1',
         dryRun: false,
       })
     })

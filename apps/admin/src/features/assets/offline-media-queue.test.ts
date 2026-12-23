@@ -159,8 +159,10 @@ describe('offline-media-queue', () => {
     mockToArray.mockResolvedValueOnce([
       { id: 1, type: 'upload', payload: { filename: 'x.jpg' } },
     ])
+    // 4xx = permanent under the MAIN classifier (5xx/ASSET_STORAGE_FAILED
+    // are transient and return to pending for the next drain).
     const uploadError = Object.assign(new Error('Asset upload failed'), {
-      status: 500,
+      status: 422,
       code: 'ASSET_UPLOAD_FAILED',
     })
 

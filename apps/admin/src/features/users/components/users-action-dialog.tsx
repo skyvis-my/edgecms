@@ -53,7 +53,10 @@ export function UsersActionDialog({
     resolver: zodResolver(formSchema),
     defaultValues: {
       email: currentRow.email,
-      role: currentRow.role,
+      // R35 P2-8: tenant-scoped edits default from the raw membership
+      // role, not the collapsed global projection (owner->admin demotion
+      // on save, member->editor 422 against the tenant role union).
+      role: tenantSlug ? (currentRow.membershipRole ?? currentRow.role) : currentRow.role,
     },
   })
 

@@ -103,14 +103,21 @@ async function getOrFetchCsrfToken(): Promise<string | undefined> {
   if (existing) return existing
 
   if (typeof document === 'undefined' || typeof fetch === 'undefined') return undefined
-  const response = await fetch(`${resolveApiBasePath()}/csrf`, {
-    method: 'GET',
-    credentials: 'include',
-  })
-  if (!response.ok) return undefined
+  // A failed bootstrap fetch must not reject every unsafe request (the
+  // request proceeds without the header and the server answers CSRF_REQUIRED
+  // for paths that need it, exactly like a missing cookie).
+  try {
+    const response = await fetch(`${resolveApiBasePath()}/csrf`, {
+      method: 'GET',
+      credentials: 'include',
+    })
+    if (!response.ok) return undefined
 
-  const payload = (await response.json()) as ApiEnvelope<{ csrfToken: string }>
-  if (payload.success) return payload.data.csrfToken
+    const payload = (await response.json()) as ApiEnvelope<{ csrfToken: string }>
+    if (payload.success) return payload.data.csrfToken
+  } catch {
+    return undefined
+  }
   return getCookie(CSRF_COOKIE_NAME)
 }
 
@@ -144,8 +151,34 @@ function isApiEnvelope(value: unknown): value is ApiEnvelope<unknown> {
   return false
 }
 
-function isTokenStalePayload(payload: unknown): boolean {
-  return isApiEnvelope(payload) && !payload.success && payload.error.code === 'TOKEN_STALE'
+/**
+ * R7 P2 (MAIN parity): 401 codes that mean "the bearer token is the
+ * problem", not "the session is gone". TOKEN_STALE: revision mismatch —
+ * mint fresh and retry. JWT_INVALID / JWT_REQUIRED: the header failed
+ * validation (clock skew, malformed, wrong issuer) while the cookie
+ * session may be perfectly good — retry cookie-only once instead of
+ * escalating to sign-out. Only the post-retry outcome surfaces upward.
+ */
+const ACCESS_TOKEN_401_CODES = new Set(['TOKEN_STALE', 'JWT_INVALID', 'JWT_REQUIRED'])
+
+function envelopeErrorCode(payload: unknown, status: number): string | null {
+  if (status !== 401) return null
+  if (!isApiEnvelope(payload) || payload.success) return null
+  return payload.error.code
+}
+
+/**
+ * True when a surfaced error is a token-lifecycle 401. Session-expiry
+ * flows (main.tsx QueryCache onError) must reserve sign-out for genuine
+ * session-level unauthorized codes.
+ */
+export function isAccessTokenClassError(error: unknown): boolean {
+  return (
+    error instanceof ApiClientError &&
+    error.status === 401 &&
+    typeof error.code === 'string' &&
+    ACCESS_TOKEN_401_CODES.has(error.code)
+  )
 }
 
 async function readPayload(response: Response): Promise<unknown> {
@@ -174,18 +207,33 @@ async function fetchWithAccessToken(
   const response = await fetch(url, { ...fetchOptions, headers: { ...headers } })
   const payload = await readPayload(response)
 
-  if (response.status === 401 && isTokenStalePayload(payload)) {
-    clearAccessTokens(tenantSlug)
+  const code = envelopeErrorCode(payload, response.status)
+  // TOKEN_STALE can only be produced against a presented bearer; the JWT_*
+  // codes only make the header the suspect when we actually sent one.
+  // Never retry a session-level code (e.g. UNAUTHORIZED): that is the
+  // caller's problem to route to session expiry.
+  const retryable =
+    code === 'TOKEN_STALE' || (code !== null && ACCESS_TOKEN_401_CODES.has(code) && Boolean(token))
+  if (!retryable) {
+    return { response, payload }
+  }
+  // One bounded retry per request. Any 401 from this response surfaces
+  // upward unchanged — no second retry, no retry loop.
+  clearAccessTokens(tenantSlug)
+  const retryHeaders = { ...headers }
+  if (code === 'TOKEN_STALE') {
     const freshToken = await ensureAccessToken(tenantSlug, { force: true }).catch(() => null)
-    const retryHeaders = { ...headers }
     if (freshToken) {
       retryHeaders['Authorization'] = `Bearer ${freshToken}`
     } else {
       delete retryHeaders['Authorization']
     }
-    const retry = await fetch(url, { ...fetchOptions, headers: retryHeaders })
-    return { response: retry, payload: await readPayload(retry) }
+  } else {
+    // JWT-class: retry cookie-only instead of escalating to sign-out.
+    delete retryHeaders['Authorization']
   }
+  const retry = await fetch(url, { ...fetchOptions, headers: retryHeaders })
+  return { response: retry, payload: await readPayload(retry) }
 
   return { response, payload }
 }
@@ -284,7 +332,12 @@ async function request<T>(
   method: HttpMethod,
   path: string,
   body?: unknown,
-  options?: { tenantSlug?: string | null; bodyType?: BodyType; signal?: AbortSignal }
+  options?: {
+    tenantSlug?: string | null
+    bodyType?: BodyType
+    signal?: AbortSignal
+    idempotencyKey?: string
+  }
 ): Promise<T> {
   // Ticket 7: an explicit tenantSlug (including null = global route) is a
   // caller pin and must never fall back to the ambient cached tenant; only
@@ -296,24 +349,40 @@ async function request<T>(
   const bodyType = options?.bodyType ?? 'json'
 
   const headers = await buildRequestHeaders(method, body, bodyType, tenantSlug)
+  // R8 P1#12 (MAIN parity): stable replay key for offline httpMutations.
+  // R34 P2-4: mint a first-attempt key too; stashed on thrown errors below
+  // so the offline hook can persist it for lost-response replay dedup.
+  const mintedIdempotencyKey =
+    !SAFE_METHODS.has(method) && !options?.idempotencyKey ? crypto.randomUUID() : undefined
+  if (!SAFE_METHODS.has(method) && (options?.idempotencyKey ?? mintedIdempotencyKey)) {
+    headers['Idempotency-Key'] = options?.idempotencyKey ?? mintedIdempotencyKey!
+  }
   const fetchOptions = buildFetchOptions(method, body, bodyType, headers)
   if (options?.signal) {
     fetchOptions.signal = options.signal
   }
   const tenantPath = prefixTenantPath(path, tenantSlug)
 
-  const { response, payload } = await fetchWithAccessToken(
-    `${resolveApiBasePath()}${tenantPath}`,
-    fetchOptions,
-    headers,
-    tenantSlug
-  )
+  try {
+    const { response, payload } = await fetchWithAccessToken(
+      `${resolveApiBasePath()}${tenantPath}`,
+      fetchOptions,
+      headers,
+      tenantSlug
+    )
 
-  throwIfResponseFailed(response, payload)
+    throwIfResponseFailed(response, payload)
 
-  const result = unwrapResponsePayload<T>(payload, response.status)
-  if (!SAFE_METHODS.has(method)) invalidateDashboardAfterWrite(path)
-  return result
+    const result = unwrapResponsePayload<T>(payload, response.status)
+    if (!SAFE_METHODS.has(method)) invalidateDashboardAfterWrite(path)
+    return result
+  } catch (error) {
+    // R34 P2-4: stash the minted first-attempt key on the thrown error.
+    if (mintedIdempotencyKey && error && typeof error === 'object') {
+      ;(error as { idempotencyKey?: string }).idempotencyKey ??= mintedIdempotencyKey
+    }
+    throw error
+  }
 }
 
 export const edenGet = <T>(
@@ -321,24 +390,42 @@ export const edenGet = <T>(
   options?: { signal?: AbortSignal; tenantSlug?: string | null }
 ) =>
   request<T>('GET', path, undefined, options)
-export const edenPost = <T>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
-  request<T>('POST', path, body, options)
+export const edenPost = <T>(
+  path: string,
+  body?: unknown,
+  options?: { signal?: AbortSignal; idempotencyKey?: string }
+) => request<T>('POST', path, body, options)
 export const edenPostMultipart = <T>(path: string, body: FormData) =>
   request<T>('POST', path, body, { bodyType: 'multipart' })
 export const edenPut = <T>(
   path: string,
   body?: unknown,
-  options?: { tenantSlug?: string | null }
+  options?: { tenantSlug?: string | null; signal?: AbortSignal; idempotencyKey?: string }
 ) => request<T>('PUT', path, body, options)
-export const edenPatch = <T>(path: string, body?: unknown) => request<T>('PATCH', path, body)
+export const edenPatch = <T>(
+  path: string,
+  body?: unknown,
+  options?: { tenantSlug?: string | null; signal?: AbortSignal; idempotencyKey?: string }
+) => request<T>('PATCH', path, body, options)
 export const edenDelete = <T = void>(
   path: string,
-  options?: { tenantSlug?: string | null }
+  options?: { tenantSlug?: string | null; signal?: AbortSignal; idempotencyKey?: string }
 ) => request<T>('DELETE', path, undefined, options)
 
-export const edenPostForTenant = <T>(path: string, body: unknown, tenantSlug: string | null) =>
-  request<T>('POST', path, body, { tenantSlug })
-export const edenPutForTenant = <T>(path: string, body: unknown, tenantSlug: string | null) =>
-  request<T>('PUT', path, body, { tenantSlug })
-export const edenDeleteForTenant = <T = void>(path: string, tenantSlug: string | null) =>
-  request<T>('DELETE', path, undefined, { tenantSlug })
+export const edenPostForTenant = <T>(
+  path: string,
+  body: unknown,
+  tenantSlug: string | null,
+  options?: { signal?: AbortSignal; idempotencyKey?: string }
+) => request<T>('POST', path, body, { tenantSlug, ...options })
+export const edenPutForTenant = <T>(
+  path: string,
+  body: unknown,
+  tenantSlug: string | null,
+  options?: { signal?: AbortSignal; idempotencyKey?: string }
+) => request<T>('PUT', path, body, { tenantSlug, ...options })
+export const edenDeleteForTenant = <T = void>(
+  path: string,
+  tenantSlug: string | null,
+  options?: { signal?: AbortSignal; idempotencyKey?: string }
+) => request<T>('DELETE', path, undefined, { tenantSlug, ...options })

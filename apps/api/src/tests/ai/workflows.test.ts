@@ -6,15 +6,18 @@ import type { CommandEnvelope } from '@edgecms/schemas/commands'
 const { runWorkflow } = (await import(`../../ai/workflows/workflow-engine`)) as any
 
 describe('AI workflows', () => {
+  // R15 P1-8: workflows surface the generated commands verbatim; empty
+  // generation fails instead of substituting sample-ID fallbacks.
   it('bulk update workflow produces bulkUpdate command', async () => {
+    const generated = { type: 'bulkUpdate' } as unknown as CommandEnvelope
     const result = await runWorkflow(
       'bulk_update',
       { prompt: 'Publish all draft entries in this collection.' },
       { env: {} as Env, db: {} as Database },
       {
         generateCommands: vi.fn().mockResolvedValue({
-          commands: [] as CommandEnvelope[],
-          explanation: 'Fallback to workflow defaults.',
+          commands: [generated],
+          explanation: 'Generated bulk update.',
         }),
       }
     )
@@ -25,14 +28,15 @@ describe('AI workflows', () => {
   })
 
   it('transaction builder workflow produces transaction command', async () => {
+    const generated = { type: 'transaction' } as unknown as CommandEnvelope
     const result = await runWorkflow(
       'transaction_builder',
       { prompt: 'Create entry and publish immediately as one transaction.' },
       { env: {} as Env, db: {} as Database },
       {
         generateCommands: vi.fn().mockResolvedValue({
-          commands: [] as CommandEnvelope[],
-          explanation: 'Fallback to workflow defaults.',
+          commands: [generated],
+          explanation: 'Generated transaction.',
         }),
       }
     )

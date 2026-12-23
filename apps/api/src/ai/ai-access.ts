@@ -41,8 +41,10 @@ export async function isTenantAiEnabled(input: {
   if (!db) return false
   try {
     return (await aiAccessRepository.findAiEnabled(db, tenantId)) === true
-  } catch (error) {
-    const message = error instanceof Error ? error.message.toLowerCase() : ''
-    return message.includes('no such column') && message.includes('aienabled')
+  } catch {
+    // R10 P2-42: resolution failures fail CLOSED. The old missing-column
+    // fallback returned true (pre-migration DBs silently ran AI for
+    // tenants that had disabled it).
+    return false
   }
 }

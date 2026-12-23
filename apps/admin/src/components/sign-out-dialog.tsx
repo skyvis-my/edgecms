@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { signOut } from '@/lib/auth-client'
+import { redirectPathFromLocation } from '@/lib/safe-redirect-path'
 
 interface SignOutDialogProps {
   open: boolean
@@ -26,7 +27,7 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
       return
     }
 
-    const currentPath = location.href
+    const currentPath = redirectPathFromLocation(location)
     navigate({
       to: '/sign-in',
       search: { redirect: currentPath },

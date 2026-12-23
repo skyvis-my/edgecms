@@ -13,6 +13,13 @@ import { FIELD_TYPES } from '@edgecms/schemas'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
 ```
 
+## Authoring
+
+Use `@edgecms/schemas/editor` for browser code. It exposes field grouping, title and body detection,
+entry labels and search, localized values, and array conversion without loading the TypeBox compiler.
+Both admin editions consume this entry point. Run `bun run test:schemas` from the repository root
+to check the shared behavior.
+
 ## Scripts
 
 ```sh

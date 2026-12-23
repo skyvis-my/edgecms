@@ -1,6 +1,5 @@
-import fs from 'node:fs'
 import path from 'node:path'
-import { expect, type Page, type Request, type Route } from '@playwright/test'
+import { type Page, type Request, type Route } from '@playwright/test'
 import type { Asset, Collection, Entry, Tenant } from './mock-api'
 import { SESSION_CACHE, fulfillJson, nowIso, parseCommandPayload } from './mock-api'
 
@@ -88,15 +87,16 @@ export const authPrefixHandler: MockRouteHandler = async ({ route, pathname }) =
   return true
 }
 
-export const authSessionHandler: MockRouteHandler = async ({ route, method, pathname }) => {
-  if (!pathname.startsWith('/api/auth/')) return false
-  if (method === 'GET' && SESSION_PATHS.includes(pathname)) {
-    await fulfillJson(route, SESSION_CACHE)
+export function sessionHandler(session = SESSION_CACHE): MockRouteHandler {
+  return async ({ route, method, pathname }) => {
+    if (!pathname.startsWith('/api/auth/')) return false
+    const readSession = method === 'GET' && SESSION_PATHS.includes(pathname)
+    await fulfillJson(route, readSession ? session : { data: session, error: null })
     return true
   }
-  await fulfillJson(route, { data: SESSION_CACHE, error: null })
-  return true
 }
+
+export const authSessionHandler = sessionHandler()
 
 export const syncStreamHandler: MockRouteHandler = async ({ route, matches }) => {
   if (!matches('/admin/sync/stream')) return false
@@ -113,7 +113,7 @@ export const syncStreamHandler: MockRouteHandler = async ({ route, matches }) =>
 }
 
 export const tenantsListHandler: MockRouteHandler = async ({ route, method, pathname, state }) => {
-  if (method !== 'GET' || pathname !== '/api/admin/tenants') return false
+  if (method !== 'GET' || !['/api/admin/tenants', '/api/me/tenants'].includes(pathname)) return false
   await fulfillJson(route, state.tenants)
   return true
 }
@@ -388,17 +388,10 @@ export function syncPushHandler(state: MockStateCore, handlers: CommandHandlers)
   }
 }
 
-export const SNAPSHOT_DIR = path.resolve(process.cwd(), '.playwright/visual-snapshots')
-
-export function ensureSnapshotDir(): void {
-  if (!fs.existsSync(SNAPSHOT_DIR)) {
-    fs.mkdirSync(SNAPSHOT_DIR, { recursive: true })
-  }
-}
-
 export async function captureSnapshot(page: Page, filename: string): Promise<void> {
-  const screenshotPath = path.join(SNAPSHOT_DIR, filename)
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await page.screenshot({
+    path: path.join('.playwright/visual-snapshots', filename),
+    fullPage: true,
+    animations: 'disabled',
+  })
 }

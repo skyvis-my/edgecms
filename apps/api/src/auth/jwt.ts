@@ -107,6 +107,26 @@ const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder()
 
 const hmacKeyCache = new Map<string, Promise<CryptoKey>>()
+// R23 P3-16 (MAIN parity): bounded cache — an unbounded secret-keyed map
+// retains every secret ever signed for the isolate lifetime and would
+// cache a rejected importKey forever. Cap + delete-on-reject.
+const HMAC_KEY_CACHE_MAX = 128
+
+function cacheHmacKey(
+  cache: Map<string, Promise<CryptoKey>>,
+  key: string,
+  promise: Promise<CryptoKey>
+): Promise<CryptoKey> {
+  if (cache.size >= HMAC_KEY_CACHE_MAX) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, promise)
+  promise.catch(() => {
+    if (cache.get(key) === promise) cache.delete(key)
+  })
+  return promise
+}
 
 function getCachedHmacKey(secret: string, usage: 'sign' | 'verify'): Promise<CryptoKey> {
   const cacheKey = `${usage}:${secret}`
@@ -119,7 +139,7 @@ function getCachedHmacKey(secret: string, usage: 'sign' | 'verify'): Promise<Cry
       false,
       [usage]
     )
-    hmacKeyCache.set(cacheKey, cached)
+    cached = cacheHmacKey(hmacKeyCache, cacheKey, cached)
   }
   return cached
 }
@@ -449,6 +469,17 @@ export async function validateRequestJwt(
       valid: false,
       code: 'JWT_INVALID',
       message: 'Unsupported JWT algorithm',
+    }
+  }
+
+  // R41 PE-2: minted access tokens always carry typ JWT; refusing other
+  // typ values stops preview/x402/asset tokens (same HMAC secret family)
+  // from being replayed as access tokens.
+  if (header.typ !== 'JWT') {
+    return {
+      valid: false,
+      code: 'JWT_INVALID',
+      message: 'Unsupported JWT type',
     }
   }
 

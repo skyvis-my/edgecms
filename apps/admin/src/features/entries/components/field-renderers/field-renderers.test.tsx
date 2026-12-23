@@ -175,7 +175,7 @@ describe('Field Renderers', () => {
   })
 
   describe('SlugField', () => {
-    it('slugifies typed text and shows helper when generateFrom is configured', () => {
+    it('slugifies typed text and makes no generation claim when generateFrom is configured (R40 PE-88)', () => {
       const onChange = mock()
       render(
         <SlugField
@@ -191,7 +191,7 @@ describe('Field Renderers', () => {
         />
       )
 
-      expect(screen.getByText('Auto-generated from title')).toBeInTheDocument()
+      expect(screen.queryByText(/Auto-generated from/)).not.toBeInTheDocument()
       const input = screen.getByPlaceholderText('Enter Slug')
       expect(input).toHaveValue('my-first-post')
 

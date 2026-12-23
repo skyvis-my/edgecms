@@ -56,6 +56,12 @@ export function Conflicts() {
     const type = envelope.type || 'unknown'
 
     const payload = envelope.payload || {}
+    // R9 P1-18: httpMutation rows label as "METHOD path", not bare type.
+    if (type === 'httpMutation') {
+      const method = payload.method as string | undefined
+      const path = payload.path as string | undefined
+      if (path) return method ? `${method} ${path}` : path
+    }
     const slug = payload.slug as string | undefined
     const entryId = payload.entryId as string | undefined
     const collectionId = payload.collectionId as string | undefined

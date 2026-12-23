@@ -313,7 +313,7 @@ describe('AssetPicker', () => {
     expect(ordered[1]?.getAttribute('aria-label')).toBe('Toggle asset selection asset-1')
   })
 
-  it('normalizes duplicate or stale asset IDs into one live selected state', async () => {
+  it('normalizes duplicate asset IDs and variant drift, preserves selections outside the loaded list (R43 PE-203)', async () => {
     mockedUseAssets.mockReturnValue({
       data: [
         {
@@ -356,7 +356,13 @@ describe('AssetPicker', () => {
         .getAttribute('src')
     ).toBe('/api/public/assets/asset-1/medium.webp')
     await waitFor(() => {
-      expect(onChange).toHaveBeenCalledWith([{ assetId: 'asset-1', variant: 'medium' }])
+      // R43 PE-203: duplicate asset-1 collapses + variant canonicalizes to
+      // medium; asset-missing is outside the loaded list so it is preserved
+      // verbatim (server existence check reports truly-stale ids on save).
+      expect(onChange).toHaveBeenCalledWith([
+        { assetId: 'asset-1', variant: 'medium' },
+        { assetId: 'asset-missing', variant: 'small' },
+      ])
     })
   })
 

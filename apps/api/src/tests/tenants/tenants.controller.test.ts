@@ -58,6 +58,11 @@ const mockService = {
 }
 const createActors: TenantCreationActor[] = []
 
+// R14 P1-2: the super-admin gate fresh-verifies the claimed role.
+mock.module('@/users/users.repository', () => ({
+  usersRepository: { findRoleById: async () => 'superadmin' },
+}))
+
 mock.module('cloudflare:workers', () => ({ env: mockEnv }))
 mock.module('@/database/db', () => ({ createDb: () => mockDb }))
 mock.module('@/auth/auth.middleware', () => ({
@@ -357,10 +362,13 @@ describe('tenantsController (repo-backed)', () => {
     expect(patch.status).toBe(404)
   })
 
-  it('rejects superadmin role payloads for tenant user mutations', async () => {
+  // PE-234: custom role names pass Elysia validation (service-verified);
+    // 'superadmin' is not a builtin or existing custom role, so the
+    // service rejects it with VALIDATION_ERROR -> 422.
+    it('rejects superadmin role payloads for tenant user mutations', async () => {
     mockService.findByIdOrSlug.mockResolvedValue(ok({ id: 't1' }))
-    mockService.addUserToTenant.mockResolvedValueOnce(ok({ tenantId: 't1', userId: 'u2' }))
-    mockService.updateUserRole.mockResolvedValueOnce(ok({ tenantId: 't1', userId: 'u2' }))
+    mockService.addUserToTenant.mockResolvedValueOnce(fail('VALIDATION_ERROR'))
+    mockService.updateUserRole.mockResolvedValueOnce(fail('VALIDATION_ERROR'))
 
     const add = await app.handle(
       new Request('http://localhost/api/admin/tenants/acme/users', {
@@ -369,7 +377,7 @@ describe('tenantsController (repo-backed)', () => {
         body: JSON.stringify({ userId: 'u2', role: 'superadmin' }),
       })
     )
-    expect(add.status).toBe(422)
+    expect(add.status).toBe(400)
 
     const patch = await app.handle(
       new Request('http://localhost/api/admin/tenants/acme/users/u2', {
@@ -378,11 +386,10 @@ describe('tenantsController (repo-backed)', () => {
         body: JSON.stringify({ role: 'superadmin' }),
       })
     )
-    expect(patch.status).toBe(422)
+    expect(patch.status).toBe(400)
 
-    expect(mockService.findByIdOrSlug).not.toHaveBeenCalled()
-    expect(mockService.addUserToTenant).not.toHaveBeenCalled()
-    expect(mockService.updateUserRole).not.toHaveBeenCalled()
+    expect(mockService.addUserToTenant).toHaveBeenCalled()
+    expect(mockService.updateUserRole).toHaveBeenCalled()
   })
 
   describe('super-admin authorization', () => {

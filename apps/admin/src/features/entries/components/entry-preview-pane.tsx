@@ -35,7 +35,7 @@ export function EntryPreviewPane({
   if (!open) return null
 
   return (
-    <div data-testid='live-preview-pane' className='sticky top-4 space-y-3'>
+    <div data-testid='live-preview-pane' className='sticky top-20 space-y-3'>
       <EntryPreviewPanel
         {...panelProps}
         slug={watchedSlug || entry?.slug || ''}

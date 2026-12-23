@@ -138,6 +138,39 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
     expect(parsed[0].slug).toBe('posts')
     expect(parsed[0].fieldCount).toBe(2)
   })
+  it('edgecms_get_schema returns only the allowlisted projection (no tenant/timestamp leak)', async () => {
+    (collectionsRepository.findBySlug as unknown as { mockResolvedValueOnce: (v: unknown) => void }).mockResolvedValueOnce({
+      id: 'col-1',
+      name: 'Posts',
+      slug: 'posts',
+      singleton: false,
+      defaultLocale: 'en',
+      supportedLocales: ['en', 'fr'],
+      fields: [{ name: 'title', type: 'text' }],
+      tenantId: 'tenant-secret',
+      createdAt: '2024-01-01T00:00:00.000Z',
+      updatedAt: '2024-01-02T00:00:00.000Z',
+    } as never)
+
+    const response = await processMcpMessage(ctx, {
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: { name: 'edgecms_get_schema', arguments: { collectionSlug: 'posts' } },
+    })
+
+    expect(response.error).toBeUndefined()
+    const content = (response.result as { content: Array<{ text: string }> }).content
+    const parsed = JSON.parse(content[0]!.text) as Record<string, unknown>
+    expect(Object.keys(parsed).sort()).toEqual(
+      ['defaultLocale', 'fields', 'id', 'name', 'singleton', 'slug', 'supportedLocales'].sort()
+    )
+    expect(parsed.tenantId).toBeUndefined()
+    expect(parsed.createdAt).toBeUndefined()
+    expect(parsed.updatedAt).toBeUndefined()
+    expect(parsed.slug).toBe('posts')
+  })
+
 
   it('executes edgecms_preview_command dry-run and returns SHA-256 preview receipt', async () => {
     mockExecuteCommand.mockResolvedValueOnce({

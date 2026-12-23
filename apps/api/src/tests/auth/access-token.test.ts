@@ -158,20 +158,40 @@ describe('resolveFastPathActor', () => {
     expect(after).toEqual({ kind: 'stale' })
   })
 
-  it('fails closed on aged tokens when the revision store is empty', async () => {
+  it('keeps aged tokens valid when the revision store is empty, stale on read error', async () => {
+    // R11 P1-1 (MAIN parity): missing/unconfigured keys are OPEN (nothing to
+    // compare against — the old fail-closed-on-empty locked every bearer
+    // out at 60s on fresh tenants); a KV read ERROR fails closed.
     const aged = { ...claims, iat: now - 120 }
     const tenantResult = await resolveFastPathActor({
       claims: aged,
       tenantSlug: 'acme',
       kv: createKv(),
     })
-    expect(tenantResult).toEqual({ kind: 'stale' })
+    expect(tenantResult.kind).toBe('hit')
     const globalResult = await resolveFastPathActor({
       claims: { ...aged, tid: undefined, tsl: undefined, trl: undefined },
       tenantSlug: undefined,
       kv: createKv(),
     })
-    expect(globalResult).toEqual({ kind: 'stale' })
+    expect(globalResult.kind).toBe('hit')
+    const brokenKv = {
+      get: async () => {
+        throw new Error('kv down')
+      },
+    } as unknown as KVNamespace
+    const tenantError = await resolveFastPathActor({
+      claims: aged,
+      tenantSlug: 'acme',
+      kv: brokenKv,
+    })
+    expect(tenantError).toEqual({ kind: 'stale' })
+    const globalError = await resolveFastPathActor({
+      claims: { ...aged, tid: undefined, tsl: undefined, trl: undefined },
+      tenantSlug: undefined,
+      kv: brokenKv,
+    })
+    expect(globalError).toEqual({ kind: 'stale' })
   })
 
   it('returns stale after a permission bump on an aged token', async () => {

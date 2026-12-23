@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
-import { permissions, roles } from '@/database/schema'
+import { permissions, roles, tenantUsers } from '@/database/schema'
 
 // fallow-ignore-next-line unused-type
 export type RoleRow = typeof roles.$inferSelect
@@ -133,6 +133,36 @@ export const rbacRepository = {
       .where(and(eq(roles.tenantId, tenantId), eq(roles.id, roleId)))
       .returning()
     return rows[0]
+  },
+
+
+  /**
+   * R15 P2-30: members assigned to a role BY NAME (tenant_users.role is
+   * the name string). Rename must sweep them; delete must refuse while
+   * assignments exist, or members silently lose their role.
+   */
+  async countRoleAssignments(
+    db: Database,
+    tenantId: string,
+    roleName: string
+  ): Promise<number> {
+    const rows = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(tenantUsers)
+      .where(and(eq(tenantUsers.tenantId, tenantId), eq(tenantUsers.role, roleName)))
+    return Number(rows[0]?.count ?? 0)
+  },
+
+  async renameRoleAssignments(
+    db: Database,
+    tenantId: string,
+    oldName: string,
+    newName: string
+  ): Promise<void> {
+    await db
+      .update(tenantUsers)
+      .set({ role: newName })
+      .where(and(eq(tenantUsers.tenantId, tenantId), eq(tenantUsers.role, oldName)))
   },
 
   async deleteRole(db: Database, tenantId: string, roleId: string): Promise<boolean> {

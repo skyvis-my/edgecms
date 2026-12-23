@@ -131,4 +131,34 @@ describe('global declared-size ceiling', () => {
 
     expect(response.status).not.toBe(413)
   })
+
+  // R23 P1-01: a LYING small Content-Length must not bypass the ceiling —
+  // actual parsed size is gated before the handler runs.
+  it('refuses a lying small Content-Length with an over-ceiling actual body', async () => {
+    handler.mockClear()
+    const filler = 'a'.repeat(MAX_DECLARED_REQUEST_BYTES + 1024)
+    const oversized = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const enc = new TextEncoder()
+        controller.enqueue(enc.encode(`{"data":"${filler.slice(0, 1024 * 1024)}`))
+        controller.enqueue(enc.encode(filler.slice(1024 * 1024)))
+        controller.enqueue(enc.encode('"}'))
+        controller.close()
+      },
+    })
+    const response = await makeApp().handle(
+      new Request('http://localhost/api/public/echo', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': '2',
+        },
+        body: oversized,
+        duplex: 'half',
+      } as RequestInit)
+    )
+
+    expect(response.status).toBe(413)
+    expect(handler).not.toHaveBeenCalled()
+  })
 })

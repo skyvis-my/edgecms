@@ -1,31 +1,18 @@
 import { Type, createSchema } from './typebox'
 
-export const supportedCollectionFieldTypes = [
-  'text',
-  'richtext',
-  'number',
-  'boolean',
-  'date',
-  'media',
-  'relation',
-  'json',
-  'array',
-] as const
+import { FIELD_TYPES } from './editor'
 
 export { FIELD_TYPES, type AllFieldType } from './editor'
 
+/**
+ * Single source of truth: derive from FIELD_TYPES (editor.ts, 15 types).
+ * This list previously drifted to 9 types, so managed-schema validation
+ * rejected markdown/select/email/url/slug/color fields the runtime accepts.
+ */
+export const supportedCollectionFieldTypes = FIELD_TYPES
+
 export const fieldType = createSchema(
-  Type.Union([
-    Type.Literal('text'),
-    Type.Literal('richtext'),
-    Type.Literal('number'),
-    Type.Literal('boolean'),
-    Type.Literal('date'),
-    Type.Literal('media'),
-    Type.Literal('relation'),
-    Type.Literal('json'),
-    Type.Literal('array'),
-  ])
+  Type.Union(FIELD_TYPES.map((t) => Type.Literal(t)))
 )
 
 export const collectionField = createSchema(

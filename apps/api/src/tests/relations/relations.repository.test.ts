@@ -53,14 +53,14 @@ describe('relationsRepository', () => {
     it('returns true when relation is deleted', async () => {
       const mockDb = createChainableDb({ returningResult: [{ id: 'r1' }] })
 
-      const result = await relationsRepository.unlink(mockDb as unknown as Database, 'r1')
+      const result = await relationsRepository.unlink(mockDb as unknown as Database, 'r1', 'global')
       expect(result).toBe(true)
     })
 
     it('returns false when relation not found', async () => {
       const mockDb = createChainableDb({ returningResult: [] })
 
-      const result = await relationsRepository.unlink(mockDb as unknown as Database, 'nonexistent')
+      const result = await relationsRepository.unlink(mockDb as unknown as Database, 'nonexistent', 'global')
       expect(result).toBe(false)
     })
   })
@@ -73,7 +73,8 @@ describe('relationsRepository', () => {
         mockDb as unknown as Database,
         'e1',
         'e2',
-        'author'
+        'author',
+        'global'
       )
       expect(result).toBe(true)
     })
@@ -85,7 +86,8 @@ describe('relationsRepository', () => {
         mockDb as unknown as Database,
         'e1',
         'e2',
-        'missing-field'
+        'missing-field',
+        'global'
       )
       expect(result).toBe(false)
     })
@@ -105,17 +107,17 @@ describe('relationsRepository', () => {
       expect(mentionsTenant(mockDb.whereArgs[0])).toBe(true)
     })
 
-    it('omits the tenant filter when tenantId is absent (backward-compatible)', async () => {
+    it('fails closed when tenantId is absent (MAIN parity)', async () => {
       const mockDb = createChainableDb({ returningResult: [{ id: 'r1' }] })
 
-      await relationsRepository.unlinkByEntries(
-        mockDb as unknown as Database,
-        'e1',
-        'e2',
-        'author'
-      )
-      expect(mockDb.whereArgs).toHaveLength(1)
-      expect(mentionsTenant(mockDb.whereArgs[0])).toBe(false)
+      await expect(
+        relationsRepository.unlinkByEntries(
+          mockDb as unknown as Database,
+          'e1',
+          'e2',
+          'author'
+        )
+      ).rejects.toThrow('Tenant scope is required')
     })
   })
 
@@ -139,7 +141,9 @@ describe('relationsRepository', () => {
 
       const result = await relationsRepository.findBySourceEntry(
         mockDb as unknown as Database,
-        'e1'
+        'e1',
+        undefined,
+        'global'
       )
       expect(result).toEqual(relations)
     })
@@ -151,7 +155,8 @@ describe('relationsRepository', () => {
       const result = await relationsRepository.findBySourceEntry(
         mockDb as unknown as Database,
         'e1',
-        'tags'
+        'tags',
+        'global'
       )
       expect(result).toEqual(relations)
     })
@@ -177,7 +182,8 @@ describe('relationsRepository', () => {
 
       const result = await relationsRepository.findByTargetEntry(
         mockDb as unknown as Database,
-        'e2'
+        'e2',
+        'global'
       )
       expect(result).toEqual(relations)
     })
@@ -206,25 +212,28 @@ describe('relationsRepository', () => {
     })
   })
 
-  it('chunks source ids instead of silently truncating at 100 sources', async () => {
+  it('caps sources at RELATION_SOURCE_MAX_IDS per call (resolver reports the rest)', async () => {
     const sourceIds = Array.from({ length: 150 }, (_, i) => `e${i}`)
     const mockDb = createChainableDb({
       selectResults: [
         [makeRelationRow({ id: 'ra', sourceEntryId: 'e0' })],
-        [makeRelationRow({ id: 'rb', sourceEntryId: 'e149' })],
       ],
     })
 
     const result = await relationsRepository.findBySourceEntries(
       mockDb as unknown as Database,
-      sourceIds
+      sourceIds,
+      undefined,
+      'global'
     )
 
-    expect(mockDb.whereArgs).toHaveLength(2)
-    expect(result.map((r: { sourceEntryId: string }) => r.sourceEntryId)).toEqual(['e0', 'e149'])
+    // R26 P1 (MAIN parity): one cap+1 query per source, first 100 only.
+    expect(mockDb.whereArgs).toHaveLength(100)
+    expect(result.map((r: { sourceEntryId: string }) => r.sourceEntryId)).toEqual(['e0'])
     for (const [columns] of mockDb.select.mock.calls) {
       expect(Object.keys(columns ?? {}).sort()).toEqual([
-        'fieldName', 'relationType', 'sourceEntryId', 'targetEntryId',
+        // R27 P3 (A25): id/sortOrder ride along for merge-all-chunk sorting.
+        'fieldName', 'id', 'relationType', 'sortOrder', 'sourceEntryId', 'targetEntryId',
       ])
     }
   })
@@ -237,7 +246,9 @@ describe('relationsRepository', () => {
 
     const result = await relationsRepository.findBySourceEntries(
       mockDb as unknown as Database,
-      ['e1']
+      ['e1'],
+      undefined,
+      'global'
     )
 
     expect(result).toHaveLength(100)
@@ -251,7 +262,9 @@ describe('relationsRepository', () => {
 
     const result = await relationsRepository.findBySourceEntries(
       mockDb as unknown as Database,
-      Array.from({ length: 100 }, (_, s) => `e${s}`)
+      Array.from({ length: 100 }, (_, s) => `e${s}`),
+      undefined,
+      'global'
     )
 
     expect(result).toHaveLength(100)
@@ -265,7 +278,8 @@ describe('relationsRepository', () => {
       const result = await relationsRepository.findBySourceEntryAndField(
         mockDb as unknown as Database,
         'e1',
-        'category'
+        'category',
+        'global'
       )
       expect(result).toEqual(relations)
     })
@@ -291,7 +305,8 @@ describe('relationsRepository', () => {
       const result = await relationsRepository.countBySourceEntryAndField(
         mockDb as unknown as Database,
         'e1',
-        'tags'
+        'tags',
+        'global'
       )
       expect(result).toBe(3)
     })
@@ -302,7 +317,8 @@ describe('relationsRepository', () => {
       const result = await relationsRepository.countBySourceEntryAndField(
         mockDb as unknown as Database,
         'e1',
-        'tags'
+        'tags',
+        'global'
       )
       expect(result).toBe(0)
     })

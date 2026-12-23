@@ -1,5 +1,5 @@
 import { AlertCircle } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -29,6 +29,17 @@ export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProp
   const rollbackMutation = useRollback()
   const { data: versionData } = useVersion(entryId, version?.id || '')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  // R5 P2 #39: ONE idempotency key per (entry, version) dialog session.
+  // Minting per click meant a retry after a lost response (server already
+  // committed) applied the rollback AGAIN under a fresh key. The key
+  // rotates only when the target version changes or after success.
+  const rollbackKeyRef = useRef<{ target: string; key: string } | null>(null)
+  const rollbackKeyFor = (targetVersionId: string): string => {
+    if (rollbackKeyRef.current?.target !== targetVersionId) {
+      rollbackKeyRef.current = { target: targetVersionId, key: crypto.randomUUID() }
+    }
+    return rollbackKeyRef.current.key
+  }
 
   useEffect(() => {
     if (version) {
@@ -43,7 +54,11 @@ export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProp
       await rollbackMutation.mutateAsync({
         entryId,
         versionId: version.id,
+        // One key per dialog session (see rollbackKeyRef): retries after
+        // a lost response dedupe server-side instead of re-applying.
+        idempotencyKey: rollbackKeyFor(version.id),
       })
+      rollbackKeyRef.current = null
       setErrorMessage(null)
       toast.success(`Rolled back to version ${version.version}`)
       onClose()

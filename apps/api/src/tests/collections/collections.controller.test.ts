@@ -90,7 +90,7 @@ describe('collectionsController', () => {
   it('POST / returns 201 on success', async () => {
     mockCollectionsService.create.mockResolvedValue({ success: true, data: { id: 'c2' } })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -105,7 +105,7 @@ describe('collectionsController', () => {
   it('POST / accepts optional slug in request body', async () => {
     mockCollectionsService.create.mockResolvedValue({ success: true, data: { id: 'c2' } })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -117,7 +117,7 @@ describe('collectionsController', () => {
     expect(mockCollectionsService.create).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ slug: 'posts' }),
-      undefined
+      't1'
     )
   })
 
@@ -127,7 +127,7 @@ describe('collectionsController', () => {
       error: { code: 'VALIDATION_ERROR', message: 'bad' },
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -144,7 +144,7 @@ describe('collectionsController', () => {
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections/missing', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -161,7 +161,7 @@ describe('collectionsController', () => {
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections/missing', { method: 'DELETE' })
     )
 

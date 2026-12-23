@@ -1,6 +1,7 @@
 import type { FieldDefinition } from '@/features/collections/api/collections-api'
 
 export type FieldTypeProps = {
+  variant?: 'title' | 'body'
   fieldId: string
   name: string
   currentValue: unknown

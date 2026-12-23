@@ -188,6 +188,8 @@ export const previewReceiptRecord = createSchema(
     tenantId: Type.Optional(Type.String()),
     explanation: Type.Optional(Type.String()),
     consumedAt: Type.Optional(Type.String()),
+    // R8 P1#1 (MAIN parity): positional consumption for subset replay.
+    consumedIndices: Type.Optional(Type.Array(Type.Number())),
     createdAt: timestamp,
     expiresAt: timestamp,
   })

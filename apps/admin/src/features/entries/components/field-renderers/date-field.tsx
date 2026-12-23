@@ -13,11 +13,13 @@ export function DateField({
     <Input
       id={fieldId}
       type='datetime-local'
-      value={
-        currentValue
-          ? new Date(currentValue as string).toISOString().slice(0, 16)
-          : ''
-      }
+      value={(() => {
+        // PE-273: stored invalid dates must not throw RangeError to the
+        // root boundary — render empty so the user can repair the value.
+        if (!currentValue) return ''
+        const parsed = new Date(currentValue as string)
+        return Number.isFinite(parsed.getTime()) ? parsed.toISOString().slice(0, 16) : ''
+      })()}
       onChange={(e) =>
         onChange(
           e.target.value

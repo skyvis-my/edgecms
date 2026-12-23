@@ -143,7 +143,7 @@ function SuggestionRow({
           }}
         />
       </TableCell>
-      <TableCell className='align-top text-sm'>{suggestion.confidence}%</TableCell>
+      <TableCell className='align-top text-sm'>{suggestion.confidence > 0 ? `${suggestion.confidence}%` : '—'}</TableCell>
       <TableCell className='align-top'>
         <SuggestionCitations suggestion={suggestion} />
       </TableCell>

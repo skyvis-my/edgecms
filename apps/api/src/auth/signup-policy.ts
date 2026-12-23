@@ -69,7 +69,7 @@ export async function enforceSignupPolicy(
   }
 ): Promise<void> {
   if (input.policy === 'open') return
-  if ((await usersRepository.countAll(db)) === 0) return
+  if (!(await usersRepository.hasAnyUser(db))) return // PE-245
 
   if (input.policy === 'disabled') {
     rejectSignup('SIGNUP_DISABLED', 'Sign-up is disabled on this deployment')

@@ -1,8 +1,17 @@
-import { and, asc, desc, eq, gt, lt, lte } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, lt, lte } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { auditEvents, type AuditEventRow } from '@/database/schema'
 
 export const auditRepository = {
+  // PE-288 (SAAS parity): scope event count for export completeness.
+  async countByScope(db: Database, scope: string): Promise<number> {
+    const rows = await db
+      .select({ value: count(auditEvents.seq) })
+      .from(auditEvents)
+      .where(eq(auditEvents.scope, scope))
+    return Number(rows[0]?.value ?? 0)
+  },
+
   async findHead(
     db: Database,
     scope: string

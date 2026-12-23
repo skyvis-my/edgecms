@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import { fireEvent, render, screen } from '@testing-library/react'
 import type { FieldDefinition } from '@/features/collections/api/collections-api'
-import type { ArrayItemSubfield } from '@/features/entries/components/field-renderer-utils'
+import type { ArrayItemSubfield } from '@edgecms/schemas/editor'
 import { ArrayField } from './array-field'
 
 const defaultField: FieldDefinition = {

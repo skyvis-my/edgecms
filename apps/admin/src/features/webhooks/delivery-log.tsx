@@ -19,9 +19,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { toast } from 'sonner'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
-import { useWebhookDeliveries, type WebhookDelivery } from './api'
+import {
+  useRedriveDeadDeliveries,
+  useWebhookDeliveries,
+  type WebhookDelivery,
+} from './api'
 
 type DeliveryLogProps = {
   webhookId: string
@@ -107,6 +112,24 @@ const columns: ColumnDef<WebhookDelivery>[] = [
 
 export function DeliveryLog({ webhookId }: DeliveryLogProps) {
   const { data: deliveries, isLoading, error } = useWebhookDeliveries(webhookId)
+  const redrive = useRedriveDeadDeliveries(webhookId)
+
+  const handleRedrive = () => {
+    redrive.mutate(undefined, {
+      onSuccess: (result) => {
+        if (result.failed > 0) {
+          toast.success(
+            `Redriven ${result.redriven} dead deliveries; ${result.failed} could not be re-enqueued and remain dead`
+          )
+        } else {
+          toast.success(`Redriven ${result.redriven} dead deliveries`)
+        }
+      },
+      onError: () => {
+        toast.error('Failed to redrive dead deliveries. Please try again.')
+      },
+    })
+  }
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 })
 
   const table = useReactTable({
@@ -122,9 +145,20 @@ export function DeliveryLog({ webhookId }: DeliveryLogProps) {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Delivery Log</CardTitle>
-        <CardDescription>Recent webhook delivery attempts and their results</CardDescription>
+      <CardHeader className='flex flex-row items-start justify-between gap-4'>
+        <div className='space-y-1.5'>
+          <CardTitle>Delivery Log</CardTitle>
+          <CardDescription>Recent webhook delivery attempts and their results</CardDescription>
+        </div>
+        <Button
+          variant='outline'
+          size='sm'
+          onClick={handleRedrive}
+          disabled={redrive.isPending}
+          title='Re-enqueue up to 50 oldest dead-lettered deliveries for this tenant'
+        >
+          {redrive.isPending ? 'Redriving…' : 'Redrive dead deliveries'}
+        </Button>
       </CardHeader>
       <CardContent>
         {isLoading && (

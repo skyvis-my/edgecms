@@ -17,7 +17,16 @@ function getCsrfHmacKey(secret: string): Promise<CryptoKey> {
       false,
       ['sign']
     )
+    // R24 P3-01: bounded like the jwt caches (MAIN parity) — rotated
+    // secrets must not accumulate (or cache a rejection) for the isolate.
+    if (csrfHmacKeyCache.size >= 128) {
+      const oldest = csrfHmacKeyCache.keys().next().value
+      if (oldest !== undefined) csrfHmacKeyCache.delete(oldest)
+    }
     csrfHmacKeyCache.set(secret, cached)
+    cached.catch(() => {
+      if (csrfHmacKeyCache.get(secret) === cached) csrfHmacKeyCache.delete(secret)
+    })
   }
   return cached
 }
@@ -34,6 +43,42 @@ export function requiresCsrf(pathname: string, method: string): boolean {
     pathname.includes('/admin/') ||
     pathname.startsWith('/api/me/')
   )
+}
+
+/**
+ * Session cookie names issued by better-auth (default and secure-prefixed).
+ * A request carrying one is credentialed: browsers attach it automatically,
+ * so unsafe methods must pass CSRF validation regardless of path (MAIN parity).
+ */
+const SESSION_COOKIE_NAMES = new Set([
+  'better-auth.session_token',
+  // R41 PE-105: the cookie-cache cookie also proves a session to
+  // better-auth; omitting it let session_data-only requests skip CSRF
+  // on non-admin paths.
+  'better-auth.session_data',
+  '__Secure-better-auth.session_token',
+  '__Secure-better-auth.session_data',
+])
+
+export function hasSessionCredentials(request: Request): boolean {
+  const cookieHeader = request.headers.get('cookie')
+  if (!cookieHeader) return false
+  return cookieHeader.split(';').some((part) => {
+    const name = part.trim().split('=')[0]?.trim()
+    return name !== undefined && SESSION_COOKIE_NAMES.has(name)
+  })
+}
+
+export function requiresCsrfForRequest(
+  request: Request,
+  pathname: string,
+  method: string
+): boolean {
+  if (SAFE_METHODS.has(method)) return false
+  // Bearer-only clients (MCP, API keys, scripts) carry no ambient cookie
+  // authority to forge with. Any session cookie restores the requirement.
+  if (request.headers.has('authorization') && !hasSessionCredentials(request)) return false
+  return requiresCsrf(pathname, method) || hasSessionCredentials(request)
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {

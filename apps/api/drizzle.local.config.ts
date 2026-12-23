@@ -12,13 +12,14 @@ function resolveLocalD1SqlitePath() {
     })
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
 
-  if (files.length === 0) {
+  const newest = files[0]
+  if (!newest) {
     throw new Error(
       `No local D1 SQLite file found in "${sqliteDir}". Run "wrangler dev" or apply local migrations first.`
     )
   }
 
-  return `file:${files[0].fullPath}`
+  return `file:${newest.fullPath}`
 }
 
 export default defineConfig({

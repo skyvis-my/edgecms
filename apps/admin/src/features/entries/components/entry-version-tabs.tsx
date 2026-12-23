@@ -94,6 +94,8 @@ export function EntryVersionTabs({
   const [activeTab, setActiveTab] = useState<ActiveTab>('content')
   const [selectedDiffPair, setSelectedDiffPair] = useState<DiffPair | null>(null)
 
+  if (!editableEntry) return <>{content}</>
+
   const showDiff = Boolean(editableEntry && selectedDiffPair)
 
   const handleDiffRequest = (v1: string, v2: string) => {
@@ -107,7 +109,7 @@ export function EntryVersionTabs({
       onValueChange={(value) => setActiveTab(value as ActiveTab)}
       className='gap-3'
     >
-      <TabsList className='w-fit'>
+      <TabsList aria-label='Entry views' className='-ms-2 gap-1 bg-transparent p-0 [&_button]:text-muted-foreground [&_button[data-state=active]]:border-transparent [&_button[data-state=active]]:bg-muted [&_button[data-state=active]]:text-foreground [&_button[data-state=active]]:shadow-none'>
         <TabsTrigger value='content'>Content</TabsTrigger>
         {editableEntry && <TabsTrigger value='history'>History</TabsTrigger>}
         {showDiff && <TabsTrigger value='diff'>Diff</TabsTrigger>}

@@ -46,6 +46,60 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
     payload?: { data?: Record<string, unknown> }
   }
   const localData = envelope.payload?.data || {}
+  // R9 P1-18: httpMutation conflicts carry {method,path,body} — there are
+  // no entry fields to merge. The field-merge path queued an envelope with
+  // an added empty `data` and the ORIGINAL body, replaying the same 4xx
+  // forever; there was also no discard affordance at all. Offer explicit
+  // Retry (re-queue as pending, attempts reset) / Discard instead.
+  const httpPayload = envelope.type === 'httpMutation'
+    ? (envelope.payload as unknown as { method?: string; path?: string } | undefined)
+    : undefined
+  const isHttpMutation = typeof httpPayload?.path === 'string'
+
+  const handleRetryHttpMutation = async () => {
+    if (conflict.id === undefined) return
+    setResolving(true)
+    try {
+      await db.commandQueue.update(conflict.id, {
+        status: 'pending',
+        error: undefined,
+        httpMutationRetries: 0,
+      })
+      await syncStore.refreshCounts()
+      onClose()
+      await triggerSync()
+      toast.success('Queued for retry', {
+        description: 'The offline change will be replayed again.',
+      })
+    } catch (error) {
+      logger.error('Failed to retry httpMutation conflict:', error)
+      toast.error('Retry failed', {
+        description: error instanceof Error ? error.message : 'Unknown error',
+      })
+    } finally {
+      setResolving(false)
+    }
+  }
+
+  const handleDiscardConflict = async () => {
+    if (conflict.id === undefined) return
+    setResolving(true)
+    try {
+      await db.commandQueue.delete(conflict.id)
+      await syncStore.refreshCounts()
+      onClose()
+      toast.success('Change discarded', {
+        description: 'The queued offline change was dropped.',
+      })
+    } catch (error) {
+      logger.error('Failed to discard conflict:', error)
+      toast.error('Discard failed', {
+        description: error instanceof Error ? error.message : 'Unknown error',
+      })
+    } finally {
+      setResolving(false)
+    }
+  }
   const serverEntry = (conflict.serverState as { entry?: { data?: Record<string, unknown> } })
     ?.entry
   const serverState = serverEntry?.data || {}
@@ -93,8 +147,22 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
         }
       }
 
+      const serverVersion =
+        (conflict.serverState as { version?: number })?.version ??
+        (conflict.serverState as { entry?: { version?: number } })?.entry?.version
+
+      // R7 P1 (SAAS parity): refresh optimisticVersion from the server
+      // row — replaying the stale envelope version re-conflicts forever.
       const mergedEnvelope = {
         ...envelope,
+        optimisticVersion:
+          typeof serverVersion === 'number'
+            ? serverVersion
+            : (envelope as { optimisticVersion?: number }).optimisticVersion,
+        // R34 P2-3: payload changed, so the stored idempotency key must
+        // rotate — replaying merged content under the old key wedges on
+        // IDEMPOTENCY_CONFLICT forever (hash mismatch, no serverState).
+        idempotencyKey: crypto.randomUUID(),
         payload: {
           ...envelope.payload,
           data: mergedData,
@@ -146,10 +214,21 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
         <DialogHeader>
           <DialogTitle>Resolve Sync Conflict</DialogTitle>
           <DialogDescription>
-            Choose which version to keep for each field, or select all local/server changes at once.
+            {isHttpMutation
+              ? 'This offline change was rejected by the server and cannot be field-merged. Retry it as-is, or discard it.'
+              : 'Choose which version to keep for each field, or select all local/server changes at once.'}
           </DialogDescription>
+          {isHttpMutation && (
+            <div className='rounded-md border p-3 text-sm space-y-1'>
+              <div className='font-mono'>
+                {httpPayload?.method ?? '?'} {httpPayload?.path}
+              </div>
+              {conflict.error && <div className='text-destructive'>{conflict.error}</div>}
+            </div>
+          )}
         </DialogHeader>
 
+        {!isHttpMutation && (
         <Tabs defaultValue='diff' className='flex-1 overflow-hidden flex flex-col'>
           <TabsList>
             <TabsTrigger value='diff'>Differences ({fieldsWithDifferences.length})</TabsTrigger>
@@ -307,30 +386,49 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
             </Table>
           </TabsContent>
         </Tabs>
+        )}
 
         <DialogFooter className='flex-shrink-0 gap-2'>
           <Button type='button' variant='outline' onClick={onClose} disabled={resolving}>
             Cancel
           </Button>
-          <Button
-            type='button'
-            variant='secondary'
-            onClick={handleKeepAllLocal}
-            disabled={resolving}
-          >
-            Keep All Local
-          </Button>
-          <Button
-            type='button'
-            variant='secondary'
-            onClick={handleKeepAllServer}
-            disabled={resolving}
-          >
-            Keep All Server
-          </Button>
-          <Button type='button' onClick={handleApplyMerge} disabled={resolving}>
-            {resolving ? 'Resolving...' : 'Apply Merge'}
-          </Button>
+          {isHttpMutation ? (
+            <>
+              <Button
+                type='button'
+                variant='outline'
+                onClick={handleDiscardConflict}
+                disabled={resolving}
+              >
+                Discard Change
+              </Button>
+              <Button type='button' onClick={handleRetryHttpMutation} disabled={resolving}>
+                {resolving ? 'Working...' : 'Retry'}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                type='button'
+                variant='secondary'
+                onClick={handleKeepAllLocal}
+                disabled={resolving}
+              >
+                Keep All Local
+              </Button>
+              <Button
+                type='button'
+                variant='secondary'
+                onClick={handleKeepAllServer}
+                disabled={resolving}
+              >
+                Keep All Server
+              </Button>
+              <Button type='button' onClick={handleApplyMerge} disabled={resolving}>
+                {resolving ? 'Resolving...' : 'Apply Merge'}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

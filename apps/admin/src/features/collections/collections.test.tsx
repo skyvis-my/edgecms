@@ -129,6 +129,7 @@ describe('collections api hooks', () => {
           payload: {
             method: 'POST',
             path: '/admin/collections',
+            idempotencyKey: expect.any(String),
             body: {
               name: 'Queued',
               fields: [],

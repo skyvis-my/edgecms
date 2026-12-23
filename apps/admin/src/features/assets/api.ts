@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { edenGet, edenPost, edenPostMultipart, edenPut } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 
 export type AssetVariant = {
@@ -23,30 +24,24 @@ export type Asset = {
 }
 
 export const assetsKeys = {
-  all: ['assets'] as const,
+  get all() {
+    return currentTenantQueryKey('assets')
+  },
   list: (params?: { page?: number; perPage?: number }) =>
-    ['assets', 'list', params ?? {}] as const,
-  detail: (id: string) => ['assets', id] as const,
+    currentTenantQueryKey('assets', 'list', params ?? {}),
+  detail: (id: string) => currentTenantQueryKey('assets', id),
   search: (query: string, folder: string, mimeTypePrefix: string) =>
-    ['assets', 'search', query, folder, mimeTypePrefix] as const,
-  config: ['assets', 'config'] as const,
+    currentTenantQueryKey('assets', 'search', query, folder, mimeTypePrefix),
+  get config() {
+    return currentTenantQueryKey('assets', 'config')
+  },
 }
 
-export type AssetsListParams = {
-  page?: number
-  perPage?: number
-}
-
-export function useAssets(params: AssetsListParams = {}) {
-  const { page, perPage } = params
+export function useAssets() {
   return useQuery({
-    queryKey: assetsKeys.list(params),
+    queryKey: assetsKeys.list(),
     queryFn: async ({ signal }) => {
-      const queryParams = new URLSearchParams()
-      if (page) queryParams.set('page', String(page))
-      if (perPage) queryParams.set('perPage', String(perPage))
-      const suffix = queryParams.size > 0 ? `?${queryParams.toString()}` : ''
-      return edenGet<Asset[]>(`/admin/assets${suffix}`, { signal })
+      return edenGet<Asset[]>('/admin/assets', { signal })
     },
     staleTime: 10 * 60 * 1000,
     gcTime: 5 * 60 * 1000,
@@ -83,7 +78,10 @@ export function useSemanticAssetSearch(input: SearchAssetsInput, enabled = true)
   }, [normalizedQuery])
   return useQuery({
     queryKey: assetsKeys.search(debouncedQuery, input.folder ?? '', input.mimeTypePrefix ?? ''),
-    queryFn: async ({ signal }) => edenPost<Asset[]>('/admin/assets/search', input, { signal }),
+    // Key derives from debouncedQuery, so the body must too (MAIN parity):
+    // posting live input cached the newest response under the old key.
+    queryFn: async ({ signal }) =>
+      edenPost<Asset[]>('/admin/assets/search', { ...input, query: debouncedQuery }, { signal }),
     enabled: enabled && debouncedQuery.length > 2,
     staleTime: 15_000,
   })
@@ -93,6 +91,7 @@ export type UploadAssetInput = {
   filename: string
   mimeType: string
   contentBase64: string
+  clientRequestId?: string
   width?: number
   height?: number
   blurhash?: string
@@ -109,6 +108,7 @@ type UploadAssetMultipartInput = {
   file: File
   filename?: string
   mimeType?: string
+  clientRequestId?: string
 }
 
 function isMultipartInput(input: UploadAssetInput | UploadAssetMultipartInput): input is UploadAssetMultipartInput {
@@ -124,6 +124,9 @@ function buildUploadFormData(input: UploadAssetMultipartInput): FormData {
   if (input.mimeType) {
     formData.set('mimeType', input.mimeType)
   }
+  if (input.clientRequestId) {
+    formData.set('clientRequestId', input.clientRequestId)
+  }
   return formData
 }
 
@@ -138,24 +141,27 @@ async function uploadAssetDirect(input: {
   const filename = input.filename || file.name
   const mimeType = input.mimeType || file.type || 'application/octet-stream'
 
+  // R15 P1-2 (SAAS R7 parity): speak the server contract — intent
+  // returns {assetId, objectKey, uploadUrl, expiresAt, headers} and
+  // complete requires objectKey. The previous key/uploadId/folderId
+  // shape sent undefined ids (400) and unsupported fields (422), so
+  // every >2MB direct upload failed. PUB assets have no altText column
+  // yet (schema drift), so altText is not sent on this path.
   const intent = await edenPost<{
     uploadUrl: string
-    key: string
+    objectKey: string
     assetId: string
-    uploadId: string
     expiresAt: string
+    headers: Record<string, string>
   }>('/admin/assets/direct-upload-intent', {
     filename,
     mimeType,
     size: file.size,
-    folderId: input.folderId,
   })
 
   const uploadRes = await fetch(intent.uploadUrl, {
     method: 'PUT',
-    headers: {
-      'Content-Type': mimeType,
-    },
+    headers: intent.headers ?? { 'Content-Type': mimeType },
     body: file,
   })
 
@@ -165,13 +171,10 @@ async function uploadAssetDirect(input: {
 
   return edenPost<Asset>('/admin/assets/direct-upload-complete', {
     assetId: intent.assetId,
-    uploadId: intent.uploadId,
-    key: intent.key,
+    objectKey: intent.objectKey,
     filename,
     mimeType,
     size: file.size,
-    altText: input.altText,
-    folderId: input.folderId,
   })
 }
 
@@ -251,6 +254,28 @@ export function useDeleteAssets() {
     buildOfflineResult: (_queryClient, ids) => ({ deletedIds: ids }),
     onMutationSuccess: (queryClient) => {
       queryClient.invalidateQueries({ queryKey: assetsKeys.all })
+    },
+  })
+}
+
+// R38 P2 #9: trash view — soft-deleted assets are retained server-side
+// until hard delete; restore clears deletedAt via POST /admin/assets/restore.
+export function useDeletedAssets(enabled = true) {
+  return useQuery({
+    queryKey: currentTenantQueryKey('assets', 'list', 'deleted'),
+    queryFn: async ({ signal }) => edenGet<Asset[]>('/admin/assets?deleted=true', { signal }),
+    enabled,
+    staleTime: 10 * 1000,
+  })
+}
+
+export function useRestoreAssets() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (ids: string[]) =>
+      edenPost<{ restoredIds: string[] }>('/admin/assets/restore', { ids }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: assetsKeys.all })
     },
   })
 }

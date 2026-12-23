@@ -9,6 +9,7 @@ import { getLoadedPluginAiTools } from '@/plugins/plugin-loader'
 import { pluginRegistry } from '@/plugins/plugin-registry'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { unwrapSchema, SchemaError, type TSchema } from '@/shared/schemas/typebox'
+import { deriveAiCommandIdempotencyKey } from '@/shared/utils/idempotency-key'
 import { aiRepository } from './ai.repository'
 import { MAX_AI_PROMPT_CHARS } from './prompt-limits'
 import { buildSystemPrompt } from './prompts/system'
@@ -156,7 +157,7 @@ function buildRuntimeAiTools(): RuntimeAiToolDefinition[] {
   return [...toolsByName.values()]
 }
 
-type AiToolCallLike = { toolName: string; args?: unknown }
+type AiToolCallLike = { toolName: string; args?: unknown; input?: unknown; invalid?: boolean }
 type AiStepLike = { toolCalls?: readonly AiToolCallLike[] | null }
 
 function buildRuntimeToolDefs(
@@ -223,7 +224,16 @@ function toolCallToEnvelopes(
     throw new Error(`Unknown tool call: ${toolCall.toolName}`)
   }
 
-  const toolCallArgs = 'args' in toolCall ? toolCall.args : undefined
+  // R21 P1-05: AI SDK v6 tool calls carry `input`, not `args` (SAAS shape).
+  if (toolCall.invalid) {
+    throw new Error(`Invalid tool arguments for ${toolCall.toolName}`)
+  }
+  const toolCallArgs = Object.prototype.hasOwnProperty.call(toolCall, 'input')
+    ? toolCall.input
+    : toolCall.args
+  if (!toolCallArgs || typeof toolCallArgs !== 'object' || Array.isArray(toolCallArgs)) {
+    throw new Error(`Invalid tool arguments for ${toolCall.toolName}`)
+  }
   assertToolArgumentsValid(toolDefinition, toolCall.toolName, toolCallArgs)
 
   const toolArgs =
@@ -311,6 +321,8 @@ export async function generateCommands(
     temperature: 0,
     maxOutputTokens,
     maxRetries: 0,
+    // R10 P2-44: bound the provider call (MAIN parity).
+    abortSignal: AbortSignal.timeout(30_000),
   })
 
   if (metadata?.onUsage) {
@@ -348,6 +360,45 @@ export async function generateCommands(
 }
 
 // fallow-ignore-next-line complexity
+
+/** R9 P1-09 (MAIN parity): server-owned AI actor + sub-command field strip. */
+function serverAiActor(userId: string): CommandEnvelope['actor'] {
+  return { userId, source: 'ai' }
+}
+
+const SERVER_OWNED_SUB_FIELDS = {
+  dryRun: undefined,
+  idempotencyKey: undefined,
+  previewReceipt: undefined,
+  transactionId: undefined,
+} satisfies Partial<CommandEnvelope>
+
+/**
+ * Rebuild an envelope so its actor — and, for `transaction`, the actors of
+ * the sub-envelopes inside `payload.commands` — are the server's. Model-set
+ * sub actors were hashed into the preview receipt and then denied by the
+ * engine (sub != parent), so fork AI transactions could never execute.
+ */
+function withServerActor(command: CommandEnvelope, userId: string): CommandEnvelope {
+  const actor = serverAiActor(userId)
+  const payload = command.payload as { commands?: unknown } | undefined
+  if (command.type !== 'transaction' || !Array.isArray(payload?.commands)) {
+    return { ...command, actor }
+  }
+  return {
+    ...command,
+    actor,
+    payload: {
+      ...payload,
+      commands: (payload.commands as CommandEnvelope[]).map((sub) => ({
+        ...sub,
+        ...SERVER_OWNED_SUB_FIELDS,
+        actor,
+      })),
+    },
+  }
+}
+
 export async function executeGeneratedCommands(options: {
   prompt?: string
   previewReceipt?: string
@@ -357,6 +408,10 @@ export async function executeGeneratedCommands(options: {
   }
   dryRun?: boolean
   enforcePreviewReceipt?: boolean
+  actorTenantId?: string
+  actorTenantRole?: string
+  executionCtx?: CommandContext['executionCtx']
+  actorSuperAdminByEmail?: boolean
   userId: string
   env: Env
   db: Database
@@ -385,20 +440,30 @@ export async function executeGeneratedCommands(options: {
       )
     }
 
-    const receiptCommands = verification.receipt.commands
+    // R23 P3-05 (MAIN parity): re-own staged envelope actors at replay —
+    // a receipt binds userId/tenant but not actor.source, so whatever
+    // source was staged must not decide engine RBAC gating.
+    const receiptCommands = verification.receipt.commands.map((cmd) =>
+      withServerActor(cmd, userId)
+    )
     const explanation =
       verification.receipt.explanation ?? 'Executed reviewed preview receipt.'
 
-    if (dryRun) {
+    // R10 P2-47: omitted dryRun previews; only explicit false executes.
+    if (dryRun !== false) {
       incrementMetric('ai_command_runs_total', { status: 'dry_run' })
       return { commands: receiptCommands, explanation, status: 'dry_run', previewReceipt }
     }
 
     const executionContext: CommandContext = {
-      db,
+      db, kv, env,
+      executionCtx: options.executionCtx,
+      actorSuperAdminByEmail: options.actorSuperAdminByEmail,
       actor: { userId, source: 'ai' },
-      kv,
+      actorTenantId: options.actorTenantId,
+      actorTenantRole: options.actorTenantRole,
       tenantScope: metadata?.tenantId,
+      syncChannel: metadata?.tenantId ?? 'global',
       hostHooks: options.commandHooks,
       requestMeta: {
         requestId: hookContext?.requestId,
@@ -408,14 +473,38 @@ export async function executeGeneratedCommands(options: {
     }
 
     const results: CommandResult[] = []
-    for (const envelope of receiptCommands) {
+    const executionKeys = await Promise.all(
+      receiptCommands.map((_, index) => deriveAiCommandIdempotencyKey(previewReceipt, index))
+    )
+    for (const [index, envelope] of receiptCommands.entries()) {
+      // Multi-command: strip the batch receipt per command (carried as
+      // transactionId correlation so the engine's ai-source receipt gate
+      // exempts sub-commands) and stamp the positional server-owned
+      // idempotency key (MAIN parity, R7-F1).
+      // R9 P1-10 (MAIN parity): force real execution — receipt commands
+      // staged from a dry-run preview carry dryRun:true, which used to
+      // return status 'dry_run' here and be reported as success (receipt
+      // burned, nothing applied).
       const envelopeToRun =
         receiptCommands.length > 1
-          ? { ...envelope, previewReceipt: undefined }
-          : envelope
+          ? { ...envelope, dryRun: false, previewReceipt: undefined, transactionId: previewReceipt, idempotencyKey: executionKeys[index] }
+          : { ...envelope, dryRun: false, previewReceipt, idempotencyKey: executionKeys[index] }
       const result = await executeCommand(executionContext, envelopeToRun)
       results.push(result)
-      if (result.status === 'failed') {
+      if (result.status !== 'success') {
+        // Spend the receipt only once a prefix has persisted: leaving it
+        // live then would let a replay duplicate applied commands. A
+        // failure before any success persisted nothing, so the same
+        // receipt stays retryable (positional keys guard the prefix).
+        const completedCommands = (
+          result.data as { completedCommands?: unknown } | undefined
+        )?.completedCommands
+        if (
+          results.slice(0, -1).some((r) => r.status === 'success') ||
+          (typeof completedCommands === 'number' && completedCommands > 0)
+        ) {
+          await markPreviewReceiptConsumed(previewReceipt, kv, metadata?.tenantId)
+        }
         incrementMetric('ai_command_runs_total', { status: 'failed' })
         return {
           commands: receiptCommands,
@@ -455,13 +544,8 @@ export async function executeGeneratedCommands(options: {
     db,
   })
 
-  const enrichedCommands: CommandEnvelope[] = commands.map((cmd) => ({
-    ...cmd,
-    actor: {
-      ...cmd.actor,
-      userId,
-    },
-  }))
+  // R9 P1-09: re-own actors recursively (subs included) + strip sub fields.
+  const enrichedCommands: CommandEnvelope[] = commands.map((cmd) => withServerActor(cmd, userId))
 
   const receipt = await createPreviewReceipt({
     commands: enrichedCommands,
@@ -473,7 +557,8 @@ export async function executeGeneratedCommands(options: {
 
   const stagedCommands = receipt.commands
 
-  if (dryRun) {
+  // R10 P2-47: omitted dryRun previews; only explicit false executes.
+  if (dryRun !== false) {
     incrementMetric('ai_command_runs_total', { status: 'dry_run' })
     return {
       commands: stagedCommands,
@@ -484,10 +569,14 @@ export async function executeGeneratedCommands(options: {
   }
 
   const executionContext: CommandContext = {
-    db,
+    db, kv, env,
+    executionCtx: options.executionCtx,
+    actorSuperAdminByEmail: options.actorSuperAdminByEmail,
     actor: { userId, source: 'ai' },
-    kv,
+    actorTenantId: options.actorTenantId,
+    actorTenantRole: options.actorTenantRole,
     tenantScope: metadata?.tenantId,
+    syncChannel: metadata?.tenantId ?? 'global',
     hostHooks: options.commandHooks,
     requestMeta: {
       requestId: hookContext?.requestId,
@@ -496,11 +585,31 @@ export async function executeGeneratedCommands(options: {
     },
   }
 
+  // R25 A03 (MAIN parity): the fresh leg must stamp the minted receipt,
+  // derive positional idempotency keys, treat ANY non-success (incl. a
+  // stray dry_run) as batch failure, and spend the receipt once a prefix
+  // persisted — the replay leg above already did all of this.
   const results: CommandResult[] = []
-  for (const envelope of stagedCommands) {
-    const result = await executeCommand(executionContext, envelope)
+  const executionKeys = await Promise.all(
+    stagedCommands.map((_, index) => deriveAiCommandIdempotencyKey(receipt.receiptId, index))
+  )
+  for (const [index, envelope] of stagedCommands.entries()) {
+    const envelopeToRun =
+      stagedCommands.length > 1
+        ? { ...envelope, dryRun: false, previewReceipt: undefined, transactionId: receipt.receiptId, idempotencyKey: executionKeys[index] }
+        : { ...envelope, dryRun: false, previewReceipt: receipt.receiptId, idempotencyKey: executionKeys[index] }
+    const result = await executeCommand(executionContext, envelopeToRun)
     results.push(result)
-    if (result.status === 'failed') {
+    if (result.status !== 'success') {
+      const completedCommands = (
+        result.data as { completedCommands?: unknown } | undefined
+      )?.completedCommands
+      const persistedPrefix =
+        results.slice(0, -1).some((r) => r.status === 'success') ||
+        (typeof completedCommands === 'number' && completedCommands > 0)
+      if (persistedPrefix) {
+        await markPreviewReceiptConsumed(receipt.receiptId, kv, metadata?.tenantId)
+      }
       incrementMetric('ai_command_runs_total', { status: 'failed' })
       return {
         commands: stagedCommands,
@@ -511,6 +620,8 @@ export async function executeGeneratedCommands(options: {
       }
     }
   }
+
+  await markPreviewReceiptConsumed(receipt.receiptId, kv, metadata?.tenantId)
 
   incrementMetric('ai_command_runs_total', { status: 'success' })
   return {

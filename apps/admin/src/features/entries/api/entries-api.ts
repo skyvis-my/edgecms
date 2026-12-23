@@ -11,9 +11,14 @@ import {
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import { edenGet, edenPost } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 
 export const entriesKeys = {
-  all: ['entries'] as const,
+  // Getter: read the active tenant at call time so entry caches never
+  // collide across tenants (MAIN parity).
+  get all() {
+    return currentTenantQueryKey('entries')
+  },
   lists: () => [...entriesKeys.all, 'list'] as const,
   list: (params?: string | {
     collectionId?: string
@@ -43,6 +48,13 @@ export type Entry = {
   serverDraftVersion?: number
   publishAt?: string | null
   unpublishAt?: string | null
+  /**
+   * Present on publish/unpublish/delete transition results when the API
+   * could NOT confirm the Durable Object schedule cancel — the entry may
+   * still fire its previously armed transition. Never entry state; UI must
+   * warn instead of reporting a clean success (MAIN parity).
+   */
+  schedulerSyncRequired?: boolean
   createdAt: string
   updatedAt: string
 }
@@ -66,6 +78,8 @@ export type EntriesListParams = {
   status?: EntryStatus
   page?: number
   perPage?: number
+  q?: string
+  sort?: string
   enabled?: boolean
 }
 
@@ -96,6 +110,8 @@ export function useEntries(params: EntriesListParams = {}) {
       if (queryParamsInput.status) queryParams.set('status', queryParamsInput.status)
       if (queryParamsInput.page) queryParams.set('page', String(queryParamsInput.page))
       if (queryParamsInput.perPage) queryParams.set('perPage', String(queryParamsInput.perPage))
+      if (queryParamsInput.q) queryParams.set('q', queryParamsInput.q)
+      if (queryParamsInput.sort) queryParams.set('sort', queryParamsInput.sort)
 
       return edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`, { signal })
     },
@@ -114,8 +130,17 @@ function hashIdsKey(joined: string): string {
   return `hash:${hash.toString(16)}:${joined.length}`
 }
 
+/**
+ * Canonical id set → sorted, deduplicated, empties dropped (MAIN parity):
+ * without this the same set produced one cache entry per permutation
+ * and a [''] batch fired a doomed request.
+ */
+export function canonicalEntryIds(ids: readonly string[]): string[] {
+  return Array.from(new Set(ids.filter((id) => id.length > 0))).sort()
+}
+
 export function useEntriesByIds(ids: string[]) {
-  const sortedIds = [...ids].sort()
+  const sortedIds = canonicalEntryIds(ids)
   const joinedIds = sortedIds.join(',')
   const batchKey = joinedIds.length > 200 ? hashIdsKey(joinedIds) : joinedIds
   return useQuery({
@@ -127,7 +152,7 @@ export function useEntriesByIds(ids: string[]) {
         chunks.push(sortedIds.slice(i, i + ENTRIES_BY_IDS_CHUNK_SIZE))
       }
       const pages = await Promise.all(
-        chunks.map((chunk) => edenGet<Entry[]>(`/admin/entries/batch?ids=${chunk.join(',')}`, { signal }))
+        chunks.map((chunk) => edenGet<Entry[]>(`/admin/entries/batch?ids=${chunk.map((id) => encodeURIComponent(id)).join(',')}`, { signal }))
       )
       return pages.flat()
     },
@@ -142,7 +167,7 @@ export function useEntry(id: string) {
   return useQuery({
     queryKey: entriesKeys.detail(id),
     queryFn: async ({ signal }) => {
-      return edenGet<Entry>(`/admin/entries/${id}`, { signal })
+      return edenGet<Entry>(`/admin/entries/${encodeURIComponent(id)}`, { signal })
     },
     enabled: !!id,
     staleTime: 30_000,
@@ -175,7 +200,7 @@ export function useEntryByIdentifier(identifier: string, options: EntryByIdentif
       }
 
       try {
-        return await edenGet<Entry>(`/admin/entries/${identifier}`, { signal })
+        return await edenGet<Entry>(`/admin/entries/${encodeURIComponent(identifier)}`, { signal })
       } catch (error) {
         const matched = await findByCollectionScope()
         if (matched) return matched
@@ -258,7 +283,8 @@ export function useDeleteEntry() {
     mutationFn: async (input: string | { id: string; collectionId?: string }) => {
       const id = typeof input === 'string' ? input : input.id
       const command = buildDeleteEntryCommand(id)
-      await executeCommand.mutateAsync(command)
+      const result = await executeCommand.mutateAsync(command)
+      return result.data as Entry | undefined
     },
     onSuccess: (_data, variables) => {
       const collectionId = typeof variables === 'object' ? variables?.collectionId : undefined
@@ -276,7 +302,7 @@ export function useDuplicateEntry() {
 
   return useMutation({
     mutationFn: async (entryId: string): Promise<Entry> => {
-      return edenPost<Entry>(`/admin/entries/${entryId}/duplicate`)
+      return edenPost<Entry>(`/admin/entries/${encodeURIComponent(entryId)}/duplicate`)
     },
     onSuccess: (data) => {
       if (data?.collectionId) {
@@ -288,23 +314,27 @@ export function useDuplicateEntry() {
   })
 }
 
+// R15 P1-4 (SAAS/MAIN parity): lifecycle commands pin the seen version.
+type LifecycleTarget = { id: string; optimisticVersion: number }
+
 export function usePublishEntry() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      const command = buildPublishNowCommand(id)
+    mutationFn: async (target: string | LifecycleTarget) => {
+      const command = buildPublishNowCommand(typeof target === 'string' ? target : target.id)
+      if (typeof target !== 'string') command.optimisticVersion = target.optimisticVersion
       const result = await executeCommand.mutateAsync(command)
       return result.data as Entry
     },
-    onSuccess: (data, id) => {
+    onSuccess: (data, target) => {
       if (data?.collectionId) {
         queryClient.invalidateQueries({ queryKey: entriesKeys.list(data.collectionId) })
       } else {
         queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
       }
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(typeof target === 'string' ? target : target.id) })
     },
   })
 }
@@ -314,18 +344,19 @@ export function useUnpublishEntry() {
   const executeCommand = useExecuteCommand()
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      const command = buildUnpublishNowCommand(id)
+    mutationFn: async (target: string | LifecycleTarget) => {
+      const command = buildUnpublishNowCommand(typeof target === 'string' ? target : target.id)
+      if (typeof target !== 'string') command.optimisticVersion = target.optimisticVersion
       const result = await executeCommand.mutateAsync(command)
       return result.data as Entry
     },
-    onSuccess: (data, id) => {
+    onSuccess: (data, target) => {
       if (data?.collectionId) {
         queryClient.invalidateQueries({ queryKey: entriesKeys.list(data.collectionId) })
       } else {
         queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
       }
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(typeof target === 'string' ? target : target.id) })
     },
   })
 }
@@ -335,8 +366,9 @@ export function useSchedulePublish() {
   const executeCommand = useExecuteCommand()
 
   return useMutation({
-    mutationFn: async ({ id, publishAt }: { id: string; publishAt: string }) => {
+    mutationFn: async ({ id, publishAt, optimisticVersion }: { id: string; publishAt: string; optimisticVersion?: number }) => {
       const command = buildSchedulePublishCommand(id, publishAt)
+      if (optimisticVersion !== undefined) command.optimisticVersion = optimisticVersion
       const result = await executeCommand.mutateAsync(command)
       return result.data as Entry
     },
@@ -356,8 +388,9 @@ export function useScheduleUnpublish() {
   const executeCommand = useExecuteCommand()
 
   return useMutation({
-    mutationFn: async ({ id, unpublishAt }: { id: string; unpublishAt: string }) => {
+    mutationFn: async ({ id, unpublishAt, optimisticVersion }: { id: string; unpublishAt: string; optimisticVersion?: number }) => {
       const command = buildScheduleUnpublishCommand(id, unpublishAt)
+      if (optimisticVersion !== undefined) command.optimisticVersion = optimisticVersion
       const result = await executeCommand.mutateAsync(command)
       return result.data as Entry
     },
@@ -377,14 +410,15 @@ export function useCancelSchedule() {
   const executeCommand = useExecuteCommand()
 
   return useMutation({
-    mutationFn: async (id: string) => {
-      const command = buildCancelScheduleCommand(id)
+    mutationFn: async (target: string | LifecycleTarget) => {
+      const command = buildCancelScheduleCommand(typeof target === 'string' ? target : target.id)
+      if (typeof target !== 'string') command.optimisticVersion = target.optimisticVersion
       const result = await executeCommand.mutateAsync(command)
       return result.data as Entry
     },
-    onSuccess: (_data, id) => {
+    onSuccess: (_data, target) => {
       queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(typeof target === 'string' ? target : target.id) })
     },
   })
 }

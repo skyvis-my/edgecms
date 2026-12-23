@@ -31,6 +31,7 @@ vi.mock('@floating-ui/dom', () => ({
 const mockMutateUploadAsync = vi.fn()
 const mockMutateFilenameAsync = vi.fn()
 const mockMutateDeleteAsync = vi.fn()
+const mockMutateRestoreAsync = vi.fn()
 const mockRefetch = vi.fn().mockResolvedValue({})
 
 let mockAssetsData: Array<{
@@ -49,6 +50,7 @@ let mockAssetsData: Array<{
   }>
 }> = []
 let mockIsLoadingAssets = false
+let mockDeletedAssetsData: Array<{ id: string; filename: string }> = []
 
 vi.mock('./api', () => ({
   useAssets: () => ({
@@ -74,6 +76,15 @@ vi.mock('./api', () => ({
   }),
   useDeleteAssets: () => ({
     mutateAsync: mockMutateDeleteAsync,
+    isPending: false,
+  }),
+  useDeletedAssets: () => ({
+    data: mockDeletedAssetsData,
+    isPending: false,
+    refetch: vi.fn(async () => ({ data: mockDeletedAssetsData })),
+  }),
+  useRestoreAssets: () => ({
+    mutateAsync: mockMutateRestoreAsync,
     isPending: false,
   }),
 }))
@@ -122,6 +133,7 @@ describe('MediaManager', () => {
     vi.clearAllMocks()
     window.localStorage.clear()
     mockIsLoadingAssets = false
+    mockDeletedAssetsData = []
     mockAssetsData = [
       {
         id: 'asset-1',
@@ -276,6 +288,20 @@ describe('MediaManager', () => {
 
     await waitFor(() => {
       expect(mockMutateDeleteAsync).toHaveBeenCalledWith(['asset-2'])
+    })
+  })
+
+  it('shows trash panel and restores a deleted asset', async () => {
+    mockDeletedAssetsData = [{ id: 'asset-dead', filename: 'old-banner.png' }]
+    mockMutateRestoreAsync.mockResolvedValue({ restoredIds: ['asset-dead'] })
+    renderMediaManager(<MediaManager />)
+
+    fireEvent.click(screen.getByRole('button', { name: /^trash$/i }))
+    expect(screen.getByText('old-banner.png')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /restore/i }))
+    await waitFor(() => {
+      expect(mockMutateRestoreAsync).toHaveBeenCalledWith(['asset-dead'])
     })
   })
 

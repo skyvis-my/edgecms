@@ -7,6 +7,7 @@ import {
   syncStateKey,
 } from './command-scope'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
+import { readCachedSession } from '@/lib/session-fetch'
 
 interface FieldDefinition {
   name: string
@@ -80,6 +81,12 @@ interface CommandQueueItem {
   id?: number // Auto-incremented by Dexie
   envelope: Record<string, unknown> // Command envelope
   tenantSlug?: string | null
+  /**
+   * R34 P2-5: session user who enqueued the row. Unindexed (no Dexie bump,
+   * claimedAt precedent); absent on legacy rows written before stamping.
+   * The drain skips stamped rows owned by a different user.
+   */
+  ownerUserId?: string
   status: 'pending' | 'syncing' | 'synced' | 'conflicted'
   createdAt: string
   syncedAt?: string
@@ -97,6 +104,8 @@ interface CommandQueueItem {
    * row. Plain unindexed property, like `claimedAt`; reset on success.
    */
   concurrentRetries?: number
+  /** R9 P1-17: bounded replay attempts for httpMutation rows. */
+  httpMutationRetries?: number
 }
 
 interface SyncState {
@@ -114,7 +123,10 @@ interface MediaQueueItem {
   status: 'pending' | 'syncing' | 'synced' | 'failed'
   createdAt: string
   syncedAt?: string
+  claimedAt?: string
   error?: string
+  /** R35 P2-15: enqueueing user (owner-scoped drain). */
+  ownerUserId?: string
   /**
    * Tenant scope stamped at enqueue (v7). Absent on pre-v7 rows: the v7
    * upgrade stamps them UNASSIGNED, and commandScopeOf maps any other absent
@@ -147,7 +159,20 @@ export async function listConflictsForCurrentTenant(): Promise<CommandQueueItem[
           .toArray()
       : Promise.resolve<CommandQueueItem[]>([]),
   ])
-  return [...scoped, ...unassigned].sort(byQueueOrder)
+  // R35 P2-13: the conflict inbox is owner-scoped like the drain —
+  // stamped rows owned by another user stay invisible (legacy unstamped
+  // rows remain listed), so a shared profile cannot discard/merge a
+  // colleague's queued conflicts under this session.
+  const ownerIdRaw = readCachedSession()?.user?.id
+  const currentOwnerId =
+    typeof ownerIdRaw === 'string' && ownerIdRaw.length > 0 ? ownerIdRaw : undefined
+  return [...scoped, ...unassigned]
+    .filter(
+      (item) =>
+        !item.ownerUserId ||
+        (currentOwnerId !== undefined && item.ownerUserId === currentOwnerId)
+    )
+    .sort(byQueueOrder)
 }
 
 export async function countCommandsForCurrentTenant(

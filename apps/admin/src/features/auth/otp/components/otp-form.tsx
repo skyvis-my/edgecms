@@ -17,6 +17,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { InputOTP, InputOTPGroup, InputOTPSeparator, InputOTPSlot } from '@/components/ui/input-otp'
 import { refreshSessionAfterLogin, twoFactor } from '@/lib/auth-client'
+import { safeRedirectPath } from '@/lib/safe-redirect-path'
 import { cn } from '@/lib/utils'
 
 const totpSchema = z.object({
@@ -26,12 +27,6 @@ const totpSchema = z.object({
 const recoverySchema = z.object({
   code: z.string().trim().min(6, 'Please enter a recovery code.'),
 })
-
-// fallow-ignore-next-line unused-export
-export function safeRedirectPath(redirect: string | undefined): string {
-  if (!redirect || !redirect.startsWith('/') || redirect.startsWith('//')) return '/'
-  return redirect
-}
 
 type OtpFormProps = React.HTMLAttributes<HTMLFormElement> & {
   mode: 'totp' | 'recovery'

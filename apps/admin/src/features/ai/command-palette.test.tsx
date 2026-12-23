@@ -15,8 +15,10 @@ const workspaces = [
 ]
 const mockNavigate = vi.fn()
 const mockAIMutate = vi.fn()
+const mockAIMutateAsync = vi.fn()
 const mockUseAICommand = {
   mutate: mockAIMutate,
+  mutateAsync: mockAIMutateAsync,
   isPending: false,
 }
 const mockUseAiCommandImpl = vi.fn(() => mockUseAICommand)
@@ -106,6 +108,7 @@ describe('CommandPalette', () => {
     mockUseAICommand.isPending = false
     mockUseAiCommandImpl.mockImplementation(() => mockUseAICommand)
     mockExecuteCommandMutateAsync.mockResolvedValue({})
+    mockAIMutateAsync.mockResolvedValue({ commands: [], explanation: '', results: [] })
     mockDryRunCommandMutateAsync.mockResolvedValue([{ field: 'title' }])
     Element.prototype.scrollIntoView = vi.fn()
     Object.defineProperty(window, 'confirm', {
@@ -117,6 +120,7 @@ describe('CommandPalette', () => {
   it('does not trigger a render loop when mutation hook identity changes', () => {
     mockUseAiCommandImpl.mockImplementation(() => ({
       mutate: mockAIMutate,
+      mutateAsync: mockAIMutateAsync,
       isPending: false,
     }))
 
@@ -264,7 +268,7 @@ describe('CommandPalette', () => {
     })
   })
 
-  it('executes AI command suggestions through command mutations', async () => {
+  it('executes AI command suggestions through the reviewed receipt path', async () => {
     const user = userEvent.setup()
     mockAIMutate.mockImplementation(
       (
@@ -283,9 +287,11 @@ describe('CommandPalette', () => {
               payload: { entryId: 'e1', data: { title: 'Updated' } },
               actor: { userId: 'ai', source: 'ai' },
               timestamp: new Date().toISOString(),
+              previewReceipt: 'rcpt_123',
             },
           ],
           explanation: 'Update entry title',
+          previewReceipt: 'rcpt_123',
         })
       }
     )
@@ -300,7 +306,8 @@ describe('CommandPalette', () => {
 
     await waitFor(() => {
       expect(mockDryRunCommandMutateAsync).toHaveBeenCalledTimes(1)
-      expect(mockExecuteCommandMutateAsync).toHaveBeenCalledTimes(1)
+      expect(mockAIMutateAsync).toHaveBeenCalledWith({ previewReceipt: 'rcpt_123', dryRun: false })
+      expect(mockExecuteCommandMutateAsync).not.toHaveBeenCalled()
     })
   })
 })

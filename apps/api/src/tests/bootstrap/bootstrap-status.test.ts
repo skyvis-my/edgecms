@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 
 const mockCountAll = vi.fn()
+const mockHasAnyUser = vi.fn()
 const mockWorkerEnv = {
   DB: {} as D1Database,
   CACHE: {} as KVNamespace,
@@ -15,6 +16,7 @@ mock.module('cloudflare:workers', () => ({ env: mockWorkerEnv }))
 mock.module('@/users/users.repository', () => ({
   usersRepository: {
     countAll: mockCountAll,
+    hasAnyUser: mockHasAnyUser,
   },
 }))
 
@@ -35,14 +37,19 @@ describe('GET /api/bootstrap/status', () => {
     vi.clearAllMocks()
   })
 
+  // R35 P3-J: anonymous callers no longer receive userCount (MAIN parity).
   it('returns onboarding required when no users exist', async () => {
-    mockCountAll.mockResolvedValue(0)
-    expect(await fetchBootstrapStatus()).toEqual({ needsOnboarding: true, userCount: 0 })
+    mockHasAnyUser.mockResolvedValue(false)
+    const body = (await fetchBootstrapStatus()) as { needsOnboarding?: unknown; userCount?: unknown }
+    expect(body.needsOnboarding).toBe(true)
+    expect(body.userCount).toBeUndefined()
   })
 
   it('returns onboarding not required when users exist', async () => {
-    mockCountAll.mockResolvedValue(3)
-    expect(await fetchBootstrapStatus()).toEqual({ needsOnboarding: false, userCount: 3 })
+    mockHasAnyUser.mockResolvedValue(true)
+    const body = (await fetchBootstrapStatus()) as { needsOnboarding?: unknown; userCount?: unknown }
+    expect(body.needsOnboarding).toBe(false)
+    expect(body.userCount).toBeUndefined()
   })
 
   // Was: 'fails safe to onboarding required on repository error' pinning
@@ -52,6 +59,8 @@ describe('GET /api/bootstrap/status', () => {
   // 503, no onboarding claim, no userCount, stable error code.
   it('reports unavailability, not onboarding, on repository error', async () => {
     mockCountAll.mockRejectedValue(new Error('db failed'))
+    // R35 P3-J: anonymous path probes hasAnyUser — its failure is the 503.
+    mockHasAnyUser.mockRejectedValue(new Error('db failed'))
     const app = await importApp()
     const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
 

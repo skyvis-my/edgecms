@@ -2,6 +2,7 @@ import { Check, ChevronDown, ChevronUp, Loader2, Sparkles, X } from 'lucide-reac
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useAiCommand } from '../api'
+import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { logger } from '@/lib/logger'
 
 type InlineAiAssistProps = {
@@ -9,7 +10,6 @@ type InlineAiAssistProps = {
   fieldType: string
   currentValue: unknown
   collectionSlug: string
-  siblingValues: Record<string, unknown>
   onAcceptSuggestion: (value: unknown) => void
   entryId?: string
 }
@@ -17,29 +17,30 @@ type InlineAiAssistProps = {
 export function InlineAiAssist({
   fieldName,
   fieldType,
-  currentValue: _currentValue,
+  currentValue,
   collectionSlug,
-  siblingValues,
   onAcceptSuggestion,
   entryId,
 }: InlineAiAssistProps) {
+  const [source, setSource] = useState<unknown>(null)
+  const [notice, setNotice] = useState('')
   const [suggestion, setSuggestion] = useState<unknown>(null)
   const [showSuggestion, setShowSuggestion] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const aiCommandMutation = useAiCommand()
 
   const handleRequestSuggestion = async () => {
-    const otherFields = Object.entries(siblingValues)
-      .filter(([key]) => key !== fieldName)
-      .reduce(
-        (acc, [key, value]) => {
-          acc[key] = value
-          return acc
-        },
-        {} as Record<string, unknown>
-      )
-
-    const prompt = `Suggest a value for the '${fieldName}' field (type: ${fieldType}) in the '${collectionSlug}' collection. Other fields: ${JSON.stringify(otherFields, null, 2)}`
+    const routeTenant = window.location.pathname.match(/^\/tenants\/([^/]+)\//)?.[1]
+    if (routeTenant && routeTenant !== getCurrentTenantSlug()) {
+      setNotice('Workspace changed. Reopen this entry to request a suggestion.')
+      return
+    }
+    setNotice('')
+    setSource(currentValue)
+    setShowSuggestion(false)
+    setExpanded(false)
+    const prompt = 'Suggest a ' + fieldType + ' value for ' + fieldName + ' in ' + collectionSlug +
+      '. Current field text: ' + JSON.stringify(currentValue)
 
     try {
       const response = await aiCommandMutation.mutateAsync({
@@ -57,18 +58,20 @@ export function InlineAiAssist({
 
       if (updateCommand?.payload?.data) {
         const suggestedValue = (updateCommand.payload.data as Record<string, unknown>)[fieldName]
-        if (suggestedValue !== undefined) {
+        if (typeof suggestedValue === 'string' && suggestedValue.trim()) {
           setSuggestion(suggestedValue)
           setShowSuggestion(true)
+          return
         }
       }
+      setNotice('No text suggestion available.')
     } catch (error) {
       logger.error('AI suggestion error:', error)
     }
   }
 
   const handleAccept = () => {
-    if (suggestion !== null) {
+    if (suggestion !== null && currentValue === source) {
       onAcceptSuggestion(suggestion)
       setShowSuggestion(false)
       setSuggestion(null)
@@ -92,6 +95,8 @@ export function InlineAiAssist({
         onClick={handleRequestSuggestion}
         disabled={isLoading}
         title='AI Suggest'
+        aria-label={'AI tools for ' + fieldName}
+        aria-expanded={showSuggestion || isLoading || !!notice}
       >
         {isLoading ? (
           <Loader2 className='h-3.5 w-3.5 animate-spin text-muted-foreground' />
@@ -100,7 +105,11 @@ export function InlineAiAssist({
         )}
       </Button>
 
-      {showSuggestion && (
+      {notice && <span role='status' className='ms-2 text-xs text-muted-foreground'>{notice}</span>}
+      {showSuggestion && source !== currentValue && (
+        <span role='status' className='text-xs text-muted-foreground'>Text changed. Request a new suggestion.</span>
+      )}
+      {showSuggestion && source === currentValue && (
         <div className='mt-2 p-3 border rounded-md bg-purple-50 dark:bg-purple-950/20 border-purple-200 dark:border-purple-800 animate-in slide-in-from-top-2'>
           <div className='flex items-start justify-between gap-2'>
             <div className='flex-1 min-w-0'>

@@ -9,6 +9,7 @@ export type EventType =
   | 'entry.published'
   | 'entry.unpublished'
   | 'entry.scheduled'
+  | 'entry.schedule_cancelled'
   | 'entry.bulk_updated'
   | 'relation.linked'
   | 'relation.unlinked'
@@ -83,8 +84,19 @@ class EventBus {
       eventId?: string
     }
   ): Promise<void> {
+    // Replay-dedup contract (MAIN parity): reuse metadata.outboxEventId
+    // (the UNIQUE outbox event_id) so live delivery and any later
+    // outbox-relay replay share one event id and consumer dedup collapses
+    // recovery duplicates instead of re-POSTing the webhook.
+    const outboxEventId = (data.metadata as { outboxEventId?: unknown } | undefined)
+      ?.outboxEventId
+    const stableId =
+      options?.eventId ??
+      (typeof outboxEventId === 'string' && outboxEventId.length > 0
+        ? outboxEventId
+        : crypto.randomUUID())
     const event: WebhookEvent = {
-      id: options?.eventId ?? crypto.randomUUID(),
+      id: stableId,
       event: eventType,
       timestamp: new Date().toISOString(),
       data,

@@ -137,6 +137,7 @@ describe('tenants api hooks', () => {
           payload: {
             method: 'DELETE',
             path: '/admin/tenants/acme',
+            idempotencyKey: expect.any(String),
             body: undefined,
           },
         }),

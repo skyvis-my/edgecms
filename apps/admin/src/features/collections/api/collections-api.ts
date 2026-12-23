@@ -123,6 +123,8 @@ type UpdateCollectionInput = {
   fields?: FieldDefinition[]
   defaultLocale?: string
   supportedLocales?: string[]
+  // R16 P22 (MAIN parity): optimistic concurrency pin.
+  expectedUpdatedAt?: string
 }
 
 function buildOptimisticCollection(input: CreateCollectionInput): CollectionDefinition {

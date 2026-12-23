@@ -19,6 +19,8 @@ export type SchedulerRequestOptions = {
    * tenant gets its own DO instance, unscoped callers use SCHEDULER_DO_NAME.
    */
   tenantScope?: string
+  /** R6 P1: /remove only disarms the transition armed for this exact scheduledAt. */
+  scheduledAt?: string
   signal?: AbortSignal
   maxAttempts?: number
 }
@@ -206,6 +208,7 @@ export async function cancelSchedule(
       body: JSON.stringify({
         entryId,
         transitionType,
+        ...(opts?.scheduledAt ? { scheduledAt: opts.scheduledAt } : {}),
       }),
     },
     opts

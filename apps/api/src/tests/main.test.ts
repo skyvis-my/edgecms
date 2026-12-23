@@ -273,12 +273,50 @@ describe('Main API app (Elysia integration)', () => {
     expect(body.subsystems.webhooks.status).toBe('ok')
   })
 
-  it('serves the scoped OpenAPI docs route without admin auth', async () => {
+  it('serves the scoped OpenAPI docs route only on explicit opt-in', async () => {
+    mockWorkerEnv.API_DOCS = 'true'
     const app = await importApp()
     const response = await app.handle(new Request('http://localhost/api/docs'))
 
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toContain('text/html')
+    // The spec itself is registered at `${path}/json` by @elysia/openapi.
+    const spec = await app.handle(new Request('http://localhost/api/docs/json'))
+    expect(spec.status).toBe(200)
+  })
+  it('lists only configured social providers (ids only, never secrets)', async () => {
+    const env = mockWorkerEnv as unknown as Record<string, unknown>
+    env.GOOGLE_CLIENT_ID = undefined
+    env.GOOGLE_CLIENT_SECRET = undefined
+    env.ENTRA_CLIENT_ID = undefined
+    env.ENTRA_CLIENT_SECRET = undefined
+    try {
+      const app = await importApp()
+      const none = await app.handle(new Request('http://localhost/api/auth/providers'))
+      expect(none.status).toBe(200)
+      expect(await none.json()).toEqual({ providers: [] })
+
+      env.GOOGLE_CLIENT_ID = 'google-id'
+      env.GOOGLE_CLIENT_SECRET = 'google-secret'
+      const withGoogle = await app.handle(new Request('http://localhost/api/auth/providers'))
+      const body = (await withGoogle.json()) as { providers: string[] }
+      expect(body.providers).toEqual(['google'])
+      expect(JSON.stringify(body)).not.toContain('google-secret')
+    } finally {
+      env.GOOGLE_CLIENT_ID = undefined
+      env.GOOGLE_CLIENT_SECRET = undefined
+    }
+  })
+
+
+  it('hides the OpenAPI docs route by default (route map is not public)', async () => {
+    mockWorkerEnv.API_DOCS = undefined
+    const app = await importApp()
+    const response = await app.handle(new Request('http://localhost/api/docs'))
+
+    expect(response.status).toBe(404)
+    const subPath = await app.handle(new Request('http://localhost/api/docs/json'))
+    expect(subPath.status).toBe(404)
   })
 
   it('serves API root health endpoint with per-subsystem status', async () => {
@@ -790,19 +828,22 @@ describe('Main API app (Elysia integration)', () => {
     expect(response.headers.get('strict-transport-security')).toBeNull()
   })
 
-  it('rejects invalid HSTS max-age configuration', async () => {
+  // R31 P2 (AUTH-05): corrected contract (MAIN parity) — malformed HSTS_*
+  // must not be a module-scope throw (that bricks the worker); it degrades
+  // to no Strict-Transport-Security header.
+  it('boots with invalid HSTS max-age configuration and omits the header', async () => {
     mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '-1'
-    await expect(importApp()).rejects.toThrow(
-      'HSTS_MAX_AGE_SECONDS must be a non-negative integer'
-    )
+    const app = await importApp()
+    const response = await app.handle(new Request('https://localhost/api/health'))
+    expect(response.headers.get('strict-transport-security')).toBeNull()
   })
 
-  it('rejects HSTS preload without includeSubDomains and long max-age', async () => {
+  it('boots with HSTS preload lacking includeSubDomains and omits the header', async () => {
     mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '300'
     mockWorkerEnv.HSTS_PRELOAD = 'true'
-    await expect(importApp()).rejects.toThrow(
-      'HSTS_PRELOAD requires HSTS_INCLUDE_SUBDOMAINS=true and HSTS_MAX_AGE_SECONDS >= 31536000'
-    )
+    const app = await importApp()
+    const response = await app.handle(new Request('https://localhost/api/health'))
+    expect(response.headers.get('strict-transport-security')).toBeNull()
   })
 
   it('uses per-user rate-limit buckets for authenticated reads', async () => {

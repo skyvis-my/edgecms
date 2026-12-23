@@ -135,7 +135,7 @@ describe('entriesController', () => {
 
   it('POST/PUT/DELETE map statuses correctly', async () => {
     mockedEntriesService.create.mockResolvedValueOnce({ success: true, data: { id: 'e2' } })
-    const created = await app.handle(
+    const created = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/entries', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -148,7 +148,7 @@ describe('entriesController', () => {
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
-    const post404 = await app.handle(
+    const post404 = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/entries', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -161,7 +161,7 @@ describe('entriesController', () => {
       success: false,
       error: { code: 'VALIDATION_ERROR', message: 'bad' },
     })
-    const put400 = await app.handle(
+    const put400 = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/entries/e1', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -178,7 +178,7 @@ describe('entriesController', () => {
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
-    const del404 = await app.handle(
+    const del404 = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/entries/e1', { method: 'DELETE' })
     )
     expect(del404.status).toBe(404)

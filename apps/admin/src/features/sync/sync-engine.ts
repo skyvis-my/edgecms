@@ -34,7 +34,7 @@ interface PullResponse {
 
 interface PushResult {
   index: number
-  status: 'success' | 'conflict' | 'failed'
+  status: 'success' | 'conflict' | 'failed' | 'dry_run'
   data?: Record<string, unknown>
   serverState?: {
     entry: Record<string, unknown>
@@ -87,6 +87,15 @@ export const MUTATION_REQUEST_TIMEOUT_MS = 30_000
  * settle the key, then stops looping and shows the operator a conflict.
  */
 export const MAX_CONCURRENT_REQUEST_RETRIES = 10
+/**
+ * R9 P1-17: bounded replay attempts for a single httpMutation row. A
+ * retryable failure (5xx/network/timeout) previously reverted the row to
+ * pending and threw — a permanently failing row head-of-line blocked
+ * every later queue item and the pull phase forever, with no attempt
+ * counter. Past the budget the row parks as conflicted and the pass
+ * continues.
+ */
+export const MAX_HTTP_MUTATION_ATTEMPTS = 10
 
 /** Thrown by `withRequestTimeout`; retryable everywhere it is caught. */
 export class SyncRequestTimeoutError extends Error {
@@ -96,19 +105,36 @@ export class SyncRequestTimeoutError extends Error {
   }
 }
 
-function withRequestTimeout<T>(operation: () => Promise<T>, label: string): Promise<T> {
+/**
+ * R8 P1#12 (MAIN parity): timeout ABORTS the fetch via AbortSignal — the
+ * race loser previously kept running server-side, so a timed-out POST
+ * committed and the retry duplicated it.
+ */
+function withRequestTimeout<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  label: string
+): Promise<T> {
+  const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const guard = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => reject(new SyncRequestTimeoutError(label, MUTATION_REQUEST_TIMEOUT_MS)),
-      MUTATION_REQUEST_TIMEOUT_MS
-    )
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new SyncRequestTimeoutError(label, MUTATION_REQUEST_TIMEOUT_MS))
+    }, MUTATION_REQUEST_TIMEOUT_MS)
   })
-  const work = operation()
+  const work = operation(controller.signal)
   work.catch(() => undefined)
   return Promise.race([work, guard]).finally(() => {
     if (timer !== undefined) clearTimeout(timer)
   }) as Promise<T>
+}
+
+/** R8 P1#12 (MAIN parity): stable per-row replay key for httpMutations. */
+export function buildHttpMutationReplayKey(
+  itemId: string | number,
+  payload: { method: string; path: string; body?: unknown; idempotencyKey?: string }
+): string {
+  return `httpmut:${String(itemId)}:${shortHash(JSON.stringify(payload))}`
 }
 
 const FNV_PRIME = 0x01000193
@@ -193,18 +219,17 @@ function pushErrorCode(error: unknown): string | undefined {
   return isRecord(error) && typeof error.code === 'string' ? error.code : undefined
 }
 
-function entryIdOf(command: CommandEnvelope): string | null {
-  return isRecord(command.payload) && typeof command.payload.entryId === 'string'
-    ? command.payload.entryId
-    : null
-}
-
 function canMergeUpdateCommands(previous: CommandEnvelope, next: CommandEnvelope): boolean {
   if (previous.type !== 'updateEntry' || next.type !== 'updateEntry') return false
+  if (previous.optimisticVersion !== undefined || next.optimisticVersion !== undefined) return false
   if (previous.dryRun || next.dryRun) return false
   if (previous.transactionId || next.transactionId) return false
-  const previousEntryId = entryIdOf(previous)
-  return previousEntryId !== null && previousEntryId === entryIdOf(next)
+  if (!isRecord(previous.payload) || !isRecord(next.payload)) return false
+  return (
+    typeof previous.payload.entryId === 'string' &&
+    typeof next.payload.entryId === 'string' &&
+    previous.payload.entryId === next.payload.entryId
+  )
 }
 
 function mergeUpdateCommands(previous: CommandEnvelope, next: CommandEnvelope): CommandEnvelope {
@@ -227,37 +252,11 @@ function mergeUpdateCommands(previous: CommandEnvelope, next: CommandEnvelope): 
     }
   }
 
-  const merged: CommandEnvelope = {
+  return {
     ...previous,
     payload: mergedPayload,
     timestamp: next.timestamp,
   }
-
-  if (previous.optimisticVersion !== undefined || next.optimisticVersion !== undefined) {
-    merged.optimisticVersion = previous.optimisticVersion ?? next.optimisticVersion
-  }
-
-  return merged
-}
-
-function mergeableEntryIdOf(command: CommandEnvelope): string | null {
-  if (command.type !== 'updateEntry' || command.dryRun || command.transactionId) return null
-  return entryIdOf(command)
-}
-
-function findMergeTargetIndex(
-  compacted: CompactQueueCommand[],
-  command: CommandEnvelope,
-  targetEntryId: string
-): number {
-  for (let i = compacted.length - 1; i >= 0; i--) {
-    const prev = compacted[i]
-    if (prev.command.transactionId || prev.command.dryRun) return -1
-    if (entryIdOf(prev.command) === targetEntryId) {
-      return canMergeUpdateCommands(prev.command, command) ? i : -1
-    }
-  }
-  return -1
 }
 
 function compactQueuedCommands(
@@ -268,14 +267,15 @@ function compactQueuedCommands(
   for (const item of pendingItems) {
     if (item.id === undefined) continue
     const command = item.envelope as CommandEnvelope
-    const targetEntryId = mergeableEntryIdOf(command)
-    const mergeTargetIndex =
-      targetEntryId === null ? -1 : findMergeTargetIndex(compacted, command, targetEntryId)
-    const target = mergeTargetIndex === -1 ? null : compacted[mergeTargetIndex]
+    const last = compacted[compacted.length - 1]
 
-    if (target) {
-      target.command = mergeUpdateCommands(target.command, command)
-      target.queueItemIds.push(item.id)
+    // R16 P3 (MAIN parity): merge ONLY adjacent updates. Any intervening
+    // command (bulkUpdate, transaction, another entry) is a barrier —
+    // merging across it reorders side effects and can lose the last edit.
+    // Versioned updates never merge (CAS pin belongs to one command).
+    if (last && canMergeUpdateCommands(last.command, command)) {
+      last.command = mergeUpdateCommands(last.command, command)
+      last.queueItemIds.push(item.id)
       continue
     }
 
@@ -378,26 +378,51 @@ type DeletableEntityType = Exclude<ChangeEntityType, 'schema_snapshot'>
 interface ChangeBatch {
   puts: Record<ChangeEntityType, Record<string, unknown>[]>
   deletes: Record<DeletableEntityType, string[]>
+  // R14 P1-14: sequence-aware composite (unlink) handling across the page.
+  relationTripleLastOp: Map<string, 'put' | 'delete'>
+  relationDeletedTriples: Set<string>
+}
+
+function relationTripleOf(row: Record<string, unknown>): string | null {
+  return typeof row.sourceEntryId === 'string' &&
+    typeof row.fieldName === 'string' &&
+    typeof row.targetEntryId === 'string'
+    ? `${row.sourceEntryId}:${row.fieldName}:${row.targetEntryId}`
+    : null
 }
 
 function createChangeBatch(): ChangeBatch {
   return {
     puts: { entry: [], collection: [], relation: [], schema_snapshot: [] },
     deletes: { entry: [], collection: [], relation: [] },
+    relationTripleLastOp: new Map(),
+    relationDeletedTriples: new Set(),
   }
 }
 
 function recordChange(batch: ChangeBatch, change: ChangeLogEntry): void {
   if (change.entityType === 'schema_snapshot') {
-    if (isRecord(change.payload)) batch.puts.schema_snapshot.push(change.payload)
+    // R10 P1-03: stamp entityId — legacy collection payloads lack `id`.
+    if (isRecord(change.payload)) batch.puts.schema_snapshot.push({ ...change.payload, id: change.entityId })
     return
   }
   if (change.changeType === 'delete') {
     batch.deletes[change.entityType].push(change.entityId)
+    if (change.entityType === 'relation' && change.entityId.length > 73 && change.entityId[36] === ':') {
+      const triple = `${change.entityId.slice(0, 36)}:${change.entityId.slice(37, -37)}:${change.entityId.slice(-36)}`
+      batch.relationTripleLastOp.set(triple, 'delete')
+      batch.relationDeletedTriples.add(triple)
+    }
     return
   }
   if (change.changeType === 'create' || change.changeType === 'update') {
-    if (isRecord(change.payload)) batch.puts[change.entityType].push(change.payload)
+    if (isRecord(change.payload)) {
+      batch.puts[change.entityType].push({ ...change.payload, id: change.entityId })
+      if (change.entityType === 'relation') {
+        const triple = relationTripleOf(change.payload)
+        if (triple) batch.relationTripleLastOp.set(triple, 'put')
+      }
+    }
   }
 }
 
@@ -414,6 +439,26 @@ function uniqueIds(ids: string[]): string[] {
 }
 
 async function applyChangeBatch(batch: ChangeBatch): Promise<void> {
+  // R14 P1-14: resolve composite unlinks against the PRE-batch store, and
+  // drop page-local puts whose triple ends the page unlinked (last-op wins).
+  let preResolvedRelationIds: string[] = []
+  if (batch.relationDeletedTriples.size > 0) {
+    const relationsTable = db.relations as unknown as {
+      toArray?: () => Promise<Record<string, unknown>[]>
+    }
+    const preBatchRelations = (await relationsTable.toArray?.()) ?? []
+    preResolvedRelationIds = preBatchRelations
+      .filter((row) => {
+        const triple = relationTripleOf(row)
+        return triple !== null && batch.relationDeletedTriples.has(triple)
+      })
+      .map((row) => row.id as string)
+      .filter((id) => typeof id === 'string')
+    batch.puts.relation = batch.puts.relation.filter((row) => {
+      const triple = relationTripleOf(row)
+      return !(triple && batch.relationTripleLastOp.get(triple) === 'delete')
+    })
+  }
   await bulkPutOrFallback(db.collections as unknown as DexiePutTable, batch.puts.collection)
   await bulkPutOrFallback(db.entries as unknown as DexiePutTable, batch.puts.entry)
   await bulkPutOrFallback(db.relations as unknown as DexiePutTable, batch.puts.relation)
@@ -433,9 +478,12 @@ async function applyChangeBatch(batch: ChangeBatch): Promise<void> {
     db.relations as unknown as DexieDeleteTable,
     uniqueIds(batch.deletes.relation)
   )
+  if (preResolvedRelationIds.length > 0) {
+    await bulkDeleteOrFallback(db.relations as unknown as DexieDeleteTable, preResolvedRelationIds)
+  }
 }
 
-type HttpMutationPayload = { method: string; path: string; body?: unknown }
+type HttpMutationPayload = { method: string; path: string; body?: unknown; idempotencyKey?: string }
 
 function isHttpMutation(item: CommandQueueItem): boolean {
   return (item.envelope as Record<string, unknown>).type === 'httpMutation'
@@ -458,18 +506,19 @@ async function replayHttpRequest(
   // Ticket 7: the queued row's own tenant, pinned at send time — a tenant
   // switch mid-push must never replay the old tenant's mutation under the
   // new tenant. `null` pins the global route explicitly.
-  tenantSlug: string | null
+  tenantSlug: string | null,
+  opts?: { signal?: AbortSignal; idempotencyKey?: string }
 ): Promise<boolean> {
   if (payload.method === 'POST') {
-    await edenPostForTenant(payload.path, payload.body, tenantSlug)
+    await edenPostForTenant(payload.path, payload.body, tenantSlug, opts)
     return true
   }
   if (payload.method === 'PUT') {
-    await edenPutForTenant(payload.path, payload.body, tenantSlug)
+    await edenPutForTenant(payload.path, payload.body, tenantSlug, opts)
     return true
   }
   if (payload.method === 'DELETE') {
-    await edenDeleteForTenant(payload.path, tenantSlug)
+    await edenDeleteForTenant(payload.path, tenantSlug, opts)
     return true
   }
   return false
@@ -510,7 +559,12 @@ async function replayHttpMutationCommand(
 
     if (
       !(await withRequestTimeout(
-        () => replayHttpRequest(payload, tenantSlugForScope(commandScopeOf(item))),
+        (signal) =>
+          replayHttpRequest(payload, tenantSlugForScope(commandScopeOf(item)), {
+            signal,
+            // R8 P1#12: stable per-row key — retries dedup server-side.
+            idempotencyKey: payload.idempotencyKey ?? buildHttpMutationReplayKey(queueItemId, payload),
+          }),
         `${payload.method} ${payload.path}`
       ))
     ) {
@@ -529,7 +583,20 @@ async function replayHttpMutationCommand(
     summary.synced += 1
   } catch (error) {
     if (isRetryableReplayFailure(error)) {
-      await db.commandQueue.update(queueItemId, { status: 'pending' })
+      // R9 P1-17: bounded attempts — park as conflicted past the budget.
+      const attempts = (item.httpMutationRetries ?? 0) + 1
+      if (attempts > MAX_HTTP_MUTATION_ATTEMPTS) {
+        await db.commandQueue.update(queueItemId, {
+          status: 'conflicted',
+          httpMutationRetries: attempts,
+          error: `HTTP mutation replay failed after ${attempts} attempts: ${
+            error instanceof Error ? error.message : 'retryable server/network error'
+          }`,
+        })
+        summary.conflicted += 1
+        return
+      }
+      await db.commandQueue.update(queueItemId, { status: 'pending', httpMutationRetries: attempts })
       throw error // Stop processing, retry next sync cycle
     }
     await db.commandQueue.update(queueItemId, {
@@ -592,6 +659,12 @@ async function reclaimAbandonedClaims(scope: string): Promise<void> {
       const claimedMs = item.claimedAt ? Date.parse(item.claimedAt) : NaN
       const provablyStale = Number.isFinite(claimedMs) && claimedMs <= cutoff
       if (!provablyStale && item.claimedAt) continue
+      // R5 P2 #42: candidates were read OUTSIDE this transaction; re-read
+      // and re-validate inside it (same claimedAt = same claim instance),
+      // or a live re-claim by another tab gets reset to pending here.
+      const fresh = await db.commandQueue.get(item.id)
+      if (!fresh || fresh.status !== 'syncing' || fresh.claimedAt !== item.claimedAt) continue
+      if (commandScopeOf(fresh) !== scope) continue
       await db.commandQueue.update(item.id, { status: 'pending' })
     }
   })
@@ -796,16 +869,24 @@ async function pushRegularSegment(
       for (let offset = 0; offset < compactCommands.length; offset += PUSH_BATCH_SIZE) {
         const batch = compactCommands.slice(offset, offset + PUSH_BATCH_SIZE)
         const response = await withRequestTimeout(
-          () =>
+          (signal) =>
             edenPostForTenant<PushResponse>(
               '/admin/sync/push',
               {
                 commands: batch.map((item) => ({
                   ...item.command,
-                  idempotencyKey: buildPushIdempotencyKey(item.queueItemIds, item.command),
+                  // R33 P2 (#12): unmerged items replay under the key minted
+                  // at first dispatch (lost-response dedup); merged groups
+                  // keep the content-derived key (their payload changed).
+                  idempotencyKey:
+                    item.queueItemIds.length === 1 && item.command.idempotencyKey
+                      ? item.command.idempotencyKey
+                      : buildPushIdempotencyKey(item.queueItemIds, item.command),
                 })),
               },
-              queueBatch.tenantSlug
+              queueBatch.tenantSlug,
+              // R9 P2-31: thread the timeout signal into the fetch.
+              { signal }
             ),
           'POST /admin/sync/push'
         )
@@ -822,6 +903,39 @@ async function pushRegularSegment(
       }
     }
   } catch (error) {
+    // R36 D: a deterministic 4xx on the batch call itself (400 envelope
+    // validation, 403, 404, 409, 422) will never succeed on retry — park
+    // unprocessed claimed rows as conflicted instead of reverting to
+    // pending and wedging every later cycle on the same batch. 401
+    // (session-expiry flow) and 429 (rate limit) stay retryable.
+    const pushStatus =
+      error && typeof error === 'object' && 'status' in error
+        ? (error as { status: unknown }).status
+        : undefined
+    if (
+      typeof pushStatus === 'number' &&
+      pushStatus >= 400 &&
+      pushStatus < 500 &&
+      pushStatus !== 401 &&
+      pushStatus !== 429
+    ) {
+      let conflictedCount = 0
+      await db.transaction('rw', db.commandQueue, async () => {
+        for (const item of claimedRegularItems) {
+          if (item.id !== undefined && !processedItemIds.has(item.id)) {
+            await db.commandQueue.update(item.id, {
+              status: 'conflicted',
+              error: `Sync push rejected (${pushStatus}): ${
+                error instanceof Error ? error.message : 'deterministic client error'
+              }`,
+            })
+            conflictedCount += 1
+          }
+        }
+      })
+      summary.failed += conflictedCount
+      return
+    }
     // Only revert rows this caller claimed and did not process: a row lost
     // to another tab belongs to that tab and must not be sent back.
     await revertUnprocessedCommands(claimedRegularItems, processedItemIds)
@@ -847,11 +961,38 @@ export async function pushPendingCommands(): Promise<PushSummary> {
     return summary
   }
 
+  // R34 P2-5: skip rows stamped to a different user (shared profile,
+  // sign-out/sign-in as someone else) — they stay pending for their owner.
+  const { readCachedSession } = await import('@/lib/session-fetch')
+  const ownerIdRaw = readCachedSession()?.user?.id
+  let currentOwnerId =
+    typeof ownerIdRaw === 'string' && ownerIdRaw.length > 0 ? ownerIdRaw : undefined
+  // R35 P2-12: fail closed for stamped rows when the owner is unknown —
+  // resolve once via session fetch; still-unknown stamped rows stay queued
+  // for their owner instead of draining under a foreign session.
+  // R36 D: stamped rows always force-refresh the drain owner (above).
+  if (orderedPendingItems.some((item) => item.ownerUserId)) {
+    try {
+      const { resolveCurrentQueueOwnerId } = await import('./queue-command')
+      currentOwnerId = await resolveCurrentQueueOwnerId({ forceRefresh: true })
+    } catch {
+      currentOwnerId = undefined
+    }
+  }
+  const ownedItems = orderedPendingItems.filter(
+    (item) =>
+      !item.ownerUserId ||
+      (currentOwnerId !== undefined && item.ownerUserId === currentOwnerId)
+  )
+  if (ownedItems.length === 0) {
+    return summary
+  }
+
   // Ticket 40 (MAIN E3): one pass over the id-ordered queue. Regular runs
   // and individual httpMutation rows replay strictly in queue order; a
   // retryable failure throws out of the pass with everything behind it
   // still `pending`.
-  for (const segment of splitReplaySegments(orderedPendingItems)) {
+  for (const segment of splitReplaySegments(ownedItems)) {
     if (segment.kind === 'httpMutation') {
       await replayHttpMutationCommand(segment.item, summary)
     } else {
@@ -881,9 +1022,11 @@ export async function pullChanges(): Promise<PullSummary> {
     // wedge the drain. The timed-out page is not applied; the next cycle
     // resumes from the last committed cursor.
     const response = await withRequestTimeout(
-      () =>
+      (signal) =>
         edenGet<PullResponse>(`/admin/sync/pull?cursor=${currentCursor}&limit=100`, {
           tenantSlug: capturedTenantSlug,
+          // R9 P2-31: abort the underlying fetch on timeout.
+          signal,
         }),
       'GET /admin/sync/pull'
     )
@@ -922,6 +1065,14 @@ export async function pullChanges(): Promise<PullSummary> {
 }
 
 export async function sync(): Promise<SyncSummary> {
+  // R14 P1-13: purge rows synced by earlier drains (command payloads incl.
+  // base64 media must not accumulate forever in IndexedDB). Rows synced by
+  // THIS drain remain until the next one, preserving post-sync inspection.
+  try {
+    await db.commandQueue.where('status').equals('synced').delete()
+  } catch {
+    // Sweep failure must never block synchronization.
+  }
   const pushSummary = await pushPendingCommands()
   const pullSummary = await pullChanges()
 

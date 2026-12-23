@@ -1,4 +1,6 @@
 import { isSuperAdminUser } from '@/audit/audit-access'
+import { hasSuperAdminRole } from '@/auth/super-admin'
+import { usersRepository } from '@/users/users.repository'
 import { auditService } from '@/audit/audit.service'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
@@ -23,7 +25,12 @@ async function resolveAccess(
   workerEnv: Partial<Env>
 ) {
   const role = await verifyTenantMembership(db, user.id, tenantId)
-  const superAdmin = isSuperAdminUser(user, workerEnv)
+  const superAdmin =
+    (hasSuperAdminRole(user.role) &&
+      hasSuperAdminRole(
+        await usersRepository.findRoleById(db, user.id).catch(() => undefined)
+      )) ||
+    isSuperAdminUser({ ...user, role: undefined }, workerEnv)
   return {
     isMember: superAdmin || role !== null,
     canManage: superAdmin || (role !== null && MANAGER_ROLES.has(role)),

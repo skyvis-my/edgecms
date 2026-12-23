@@ -231,7 +231,7 @@
       [data-slot="avatar"],
       [data-slot="avatar-fallback"],
       [data-slot="sidebar-trigger"]
-    ):hover:not(:disabled) {
+    ):hover:not(:disabled):not(:where([data-field-variant="title"] *, [data-field-variant="body"] *)) {
     transform: translateY(-1px);
     box-shadow:
       var(--shadow-sm),

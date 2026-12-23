@@ -57,7 +57,7 @@ describe('webhooksService', () => {
           secret: 'secret123',
           headers: null,
           enabled: true,
-          retryMaxRetries: 5,
+          retryMaxRetries: 3,
           retryBackoff: 'exponential' as const,
           retryTimeout: 30,
           createdAt: '2024-01-01T00:00:00Z',
@@ -86,7 +86,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -121,7 +121,7 @@ describe('webhooksService', () => {
         secret: expect.any(String),
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: expect.any(String),
@@ -321,7 +321,7 @@ describe('webhooksService', () => {
         secret: 'generated-secret-hex',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -392,7 +392,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -408,7 +408,7 @@ describe('webhooksService', () => {
       expect(mockWebhooksRepository.create).toHaveBeenCalledWith(
         mockDb,
         expect.objectContaining({
-          retryMaxRetries: 5,
+          retryMaxRetries: 3,
         })
       )
     })
@@ -423,7 +423,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -455,7 +455,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -477,7 +477,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -507,7 +507,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -532,7 +532,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -541,7 +541,7 @@ describe('webhooksService', () => {
       mockWebhooksRepository.findById.mockResolvedValue(existingWebhook)
       mockWebhooksRepository.update.mockResolvedValue({
         ...existingWebhook,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         updatedAt: expect.any(String),
       })
 
@@ -551,7 +551,7 @@ describe('webhooksService', () => {
         mockDb,
         '1',
         expect.objectContaining({
-          retryMaxRetries: 5,
+          retryMaxRetries: 3,
         })
       )
     })
@@ -587,7 +587,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -644,7 +644,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: { Authorization: 'Bearer token' },
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -689,7 +689,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',
@@ -745,7 +745,7 @@ describe('webhooksService', () => {
         secret: 'secret123',
         headers: null,
         enabled: true,
-        retryMaxRetries: 5,
+        retryMaxRetries: 3,
         retryBackoff: 'exponential' as const,
         retryTimeout: 30,
         createdAt: '2024-01-01T00:00:00Z',

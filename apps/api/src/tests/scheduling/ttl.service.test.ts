@@ -18,13 +18,16 @@ describe('TTL Service', () => {
     expect(ttl).toBe(3600)
   })
 
-  it('returns minimum TTL of 60 seconds when transition is imminent', async () => {
+  it('honors imminent transitions below the 60s floor (R8 P2, SAAS r7 parity)', async () => {
     const now = new Date()
     const publishAt = new Date(now.getTime() + 30 * 1000).toISOString()
 
     const mockDb = createChainableDb([{ publishAt, unpublishAt: null }])
     const ttl = await computeDynamicTTL(mockDb as unknown as Database, testCollectionId, 1800)
-    expect(ttl).toBe(60) // Capped at minimum
+    // secondsUntilTransition ~30 < minTTL: effectiveMin drops to the 5s hard
+    // minimum and the computed TTL is the transition distance itself.
+    expect(ttl).toBeGreaterThanOrEqual(28)
+    expect(ttl).toBeLessThanOrEqual(30)
   })
 
   it('returns computed TTL when transition is within default TTL window', async () => {

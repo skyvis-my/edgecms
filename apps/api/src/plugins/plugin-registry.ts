@@ -4,6 +4,16 @@ import { incrementMetric } from '@/observability/metrics'
 export type { HookName }
 const DEFAULT_HOOK_TIMEOUT_MS = 250
 
+/** R8 P2: timeout classification by tag, not by message substring — a
+ * handler-thrown error mentioning "timed out" must not meter as timeout. */
+export const PLUGIN_HOOK_TIMEOUT_CODE = 'PLUGIN_HOOK_TIMEOUT'
+
+function hookTimeoutError(ms: number): Error {
+  const err = new Error(`Plugin hook timed out after ${ms}ms`) as Error & { code: string }
+  err.code = PLUGIN_HOOK_TIMEOUT_CODE
+  return err
+}
+
 export class PluginRegistry {
   private hooks = new Map<HookName, PluginHook[]>()
   private hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS
@@ -38,7 +48,7 @@ export class PluginRegistry {
             handler(hookContext),
             new Promise<never>((_, reject) => {
               timer = setTimeout(() => {
-                reject(new Error(`Plugin hook timed out after ${this.hookTimeoutMs}ms`))
+                reject(hookTimeoutError(this.hookTimeoutMs))
               }, this.hookTimeoutMs)
             }),
           ])
@@ -49,7 +59,8 @@ export class PluginRegistry {
       incrementMetric('plugin_hook_runs_total', { hook, status: 'success' })
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      const status = message.includes('timed out') ? 'timeout' : 'failed'
+      const status =
+        (err as { code?: unknown })?.code === PLUGIN_HOOK_TIMEOUT_CODE ? 'timeout' : 'failed'
       incrementMetric('plugin_hook_runs_total', { hook, status })
       throw err
     }

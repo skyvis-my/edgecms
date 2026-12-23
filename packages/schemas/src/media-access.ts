@@ -121,13 +121,15 @@ export function buildMediaMetadataSummary(
   credit?: string
   focalPoint?: { x: number; y: number }
 } {
+  // R28 P2 (A27): omit absent optionals instead of assigning undefined
+  // (exactOptionalPropertyTypes under the now-real typecheck).
   return {
     tenantSlug: metadata.tenantSlug,
     assetId: metadata.assetId,
     altText: metadata.altText,
-    caption: metadata.caption,
-    credit: metadata.credit,
-    focalPoint: focalPoint ? { x: focalPoint.x, y: focalPoint.y } : undefined,
+    ...(metadata.caption !== undefined ? { caption: metadata.caption } : {}),
+    ...(metadata.credit !== undefined ? { credit: metadata.credit } : {}),
+    ...(focalPoint ? { focalPoint: { x: focalPoint.x, y: focalPoint.y } } : {}),
   }
 }
 

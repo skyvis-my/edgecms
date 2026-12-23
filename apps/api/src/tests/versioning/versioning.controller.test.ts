@@ -116,7 +116,9 @@ describe('versioningController', () => {
       'e1',
       'v2',
       'user-1',
-      't1'
+      't1',
+      expect.objectContaining({ deferredSource: expect.anything() }),
+      undefined
     )
   })
 

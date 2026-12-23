@@ -16,6 +16,8 @@ vi.mock('../../entries/entries.repository', () => ({
 vi.mock('@/observability/logger', () => ({
   logger: {
     error: vi.fn(),
+    warn: vi.fn(),
+    info: vi.fn(),
   },
 }))
 
@@ -38,8 +40,10 @@ function chainableSelect(rows: unknown[]) {
   // .get() backs the sweeper's cancelled-branch re-read (ticket 39): the
   // first row's status stands in for the stored intent row.
   const get = vi.fn(async () => {
-    const row = rows[0] as { status?: unknown } | undefined
-    return row ? { status: row.status } : undefined
+    // R5 P2: re-read also compares updatedAt (intent fence) — stand in the
+    // first row's stamps so the claimed snapshot matches.
+    const row = rows[0] as { status?: unknown; updatedAt?: unknown } | undefined
+    return row ? { status: row.status, updatedAt: row.updatedAt } : undefined
   })
   const where = vi.fn(() => ({ orderBy, limit, all, get }))
   const from = vi.fn(() => ({ where }))
@@ -190,7 +194,7 @@ describe('sweepScheduleIntents', () => {
     expect(mockSchedulerService.notifySchedule).not.toHaveBeenCalled()
     // Cancel-first (ticket 39): the superseded arm is disarmed before the
     // intent settles, mirroring the MAIN sweeper.
-    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledWith(env, 'e1', 'publish')
+    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledWith(env, 'e1', 'publish', { tenantScope: 't1', scheduledAt: INTENT.scheduledAt })
   })
 
   it('marks intents for deleted entries stale', async () => {
@@ -209,7 +213,12 @@ describe('sweepScheduleIntents', () => {
     const result = await sweepScheduleIntents(sweepDb([cancelled]), env)
 
     expect(result).toEqual({ claimed: 1, notified: 0, cancelled: 1, stale: 0, failed: 0 })
-    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledTimes(2)
+    // R43 PE-219: only THIS intent's arm is disarmed (fenced) — the live
+    // opposite-transition arm must survive a cancelled-intent sweep.
+    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledTimes(1)
+    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledWith(env, 'e1', 'publish', {
+      tenantScope: 't1',
+    })
   })
 
   it('keeps failed intents open with backoff and counts them', async () => {
@@ -230,5 +239,68 @@ describe('sweepScheduleIntents', () => {
   it('returns zero counts without a scheduler binding', async () => {
     const result = await sweepScheduleIntents({} as Database, {} as Env)
     expect(result).toEqual({ claimed: 0, notified: 0, cancelled: 0, stale: 0, failed: 0 })
+  })
+})
+
+// R40 PE-22 (MAIN parity): redrive only flips intents whose entry is still
+// pre-transition at the armed time. Healthy executed schedules and
+// superseded intents must not burn attempts.
+describe('redriveStrandedDoneIntents eligibility (R40 PE-22)', () => {
+  const pastIso = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+  const futureIso = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+
+  function intentRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 'intent-1',
+      entryId: 'entry-1',
+      status: 'done',
+      transitionType: 'publish',
+      scheduledAt: pastIso,
+      attempts: 0,
+      tenantScope: null,
+      updatedAt: pastIso,
+      ...overrides,
+    }
+  }
+
+  function redriveDb(intents: unknown[], liveEntries: unknown[]) {
+    const intentsChain = chainableSelect(intents)
+    const entriesChain = chainableSelect(liveEntries)
+    const upd = chainableUpdate([{ id: 'intent-1' }])
+    const select = vi
+      .fn()
+      .mockReturnValueOnce(intentsChain.select())
+      .mockReturnValueOnce(entriesChain.select())
+    const db = { select, update: upd.update } as unknown as Database
+    return { db, upd }
+  }
+
+  it('does not flip a healthy executed schedule (entry already published)', async () => {
+    const { db, upd } = redriveDb(
+      [intentRow()],
+      [{ id: 'entry-1', status: 'published', publishAt: null, unpublishAt: null }]
+    )
+    const result = await scheduleIntentsRepository.redriveStrandedDoneIntents(db, 20)
+    expect(result).toEqual({ redriven: 0, exhausted: 0 })
+    expect(upd.update).not.toHaveBeenCalled()
+  })
+
+  it('flips a genuinely stranded intent (entry still scheduled at the armed time)', async () => {
+    const { db } = redriveDb(
+      [intentRow()],
+      [{ id: 'entry-1', status: 'scheduled', publishAt: pastIso, unpublishAt: null }]
+    )
+    const result = await scheduleIntentsRepository.redriveStrandedDoneIntents(db, 20)
+    expect(result.redriven).toBe(1)
+  })
+
+  it('does not flip a superseded intent (entry rescheduled later)', async () => {
+    const { db, upd } = redriveDb(
+      [intentRow()],
+      [{ id: 'entry-1', status: 'scheduled', publishAt: futureIso, unpublishAt: null }]
+    )
+    const result = await scheduleIntentsRepository.redriveStrandedDoneIntents(db, 20)
+    expect(result).toEqual({ redriven: 0, exhausted: 0 })
+    expect(upd.update).not.toHaveBeenCalled()
   })
 })

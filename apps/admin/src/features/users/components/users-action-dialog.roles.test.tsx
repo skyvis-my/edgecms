@@ -51,7 +51,9 @@ describe('UsersActionDialog role options', () => {
 
     expect(screen.queryByText('Superadmin')).not.toBeInTheDocument()
     expect(screen.getByText('Admin')).toBeInTheDocument()
-    expect(screen.getByText('Editor')).toBeInTheDocument()
-    expect(screen.getByText('Viewer')).toBeInTheDocument()
+    // R7 P1: tenant vocabulary is owner/admin/member (editor/viewer were
+    // global-roles leaking into the tenant-scoped picker).
+    expect(screen.getByText('Member')).toBeInTheDocument()
+    expect(screen.getByText('Owner')).toBeInTheDocument()
   })
 })

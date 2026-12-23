@@ -17,6 +17,7 @@ vi.mock('cloudflare:workers', () => ({
     DB: {},
     SUPER_ADMIN_EMAILS: 'root@example.com',
     MCP_API_KEY: 'mcp-test-key',
+    MCP_STATIC_KEY_TENANT_ID: '*',
     ENABLE_AI_IMPORT_REVIEW: 'true',
   },
 }))
@@ -169,13 +170,28 @@ describe('AI paths with the switch off', () => {
     expect(mockCreateBatch).not.toHaveBeenCalled()
   })
 
-  it('refuses MCP requests for the tenant', async () => {
-    const rpc = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+  // R34 P2-9: mutation calls refuse pre-processing; handshake/list pass
+  // (server filters the list to search-only when AI is off).
+  it('refuses MCP mutation calls for the tenant but serves handshake/list', async () => {
+    const rpc = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'edgecms_create_entry', arguments: {} },
+    }
     const res = await call('off', 'POST', '/api/mcp', rpc)
     expect(res.status).toBe(403)
     const body = (await res.json()) as { error: { code: number; data: { code: string } } }
     expect(body.error).toMatchObject({ code: -32003, data: { code: 'AI_DISABLED' } })
     expect(mockProcessMcpMessage).not.toHaveBeenCalled()
+
+    const listRes = await call('off', 'POST', '/api/mcp', {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/list',
+    })
+    expect(listRes.status).toBe(200)
+    expect(mockProcessMcpMessage).toHaveBeenCalled()
   })
 
   it('serves the same routes once the switch is on', async () => {

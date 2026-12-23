@@ -34,8 +34,11 @@ export const roles = [
   },
 ] as const
 
-export type UserRoleOption = (typeof roles)[number]
+export type UserRoleOption = (typeof roles)[number] | (typeof tenantScopedRoles)[number]
 
+// R7 P1 (MAIN parity): tenant-role vocabulary is owner/admin/member
+// (tenants/api TENANT_USER_ROLES + server VALID_ROLES); the previous
+// admin/editor/viewer values threw in parseTenantUserRole client-side.
 export const tenantScopedRoles = [
   {
     label: 'Admin',
@@ -43,13 +46,13 @@ export const tenantScopedRoles = [
     icon: UserCheck,
   },
   {
-    label: 'Editor',
-    value: 'editor',
+    label: 'Member',
+    value: 'member',
     icon: FileText,
   },
   {
-    label: 'Viewer',
-    value: 'viewer',
+    label: 'Owner',
+    value: 'owner',
     icon: Eye,
   },
 ] as const

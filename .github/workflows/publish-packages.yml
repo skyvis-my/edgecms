@@ -49,11 +49,13 @@ jobs:
         run: |
           if [ "${{ github.event_name == 'release' || inputs.dry_run == false }}" = "true" ]; then
             if [ -z "$NPM_TOKEN" ]; then
-              echo "::notice::NPM_TOKEN is not set, so packages were qualified but not published to npm."
-              bun run publish:packages:dry-run
-            else
-              bun run publish:packages
+              # R7 P1: fail closed — a green Release that published nothing
+              # is a silent integrity failure (the publish script itself
+              # refuses a missing token; the workflow must not bypass it).
+              echo "::error::NPM_TOKEN is not set; refusing to report a successful release without publishing."
+              exit 1
             fi
+            bun run publish:packages
           else
             bun run publish:packages:dry-run
           fi

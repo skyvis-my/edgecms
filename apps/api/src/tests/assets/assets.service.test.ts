@@ -12,6 +12,7 @@ vi.mock('../../assets/assets.repository', () => ({
     updateFilename: vi.fn(),
     findByIds: vi.fn(),
     findByIdsIncludingDeleted: vi.fn(),
+    hasPublishedReference: vi.fn().mockResolvedValue(true),
     findSoftDeletedBefore: vi.fn(),
     softDeleteByIds: vi.fn(),
     deleteByIds: vi.fn(),
@@ -39,6 +40,7 @@ const mockRepo = assetsRepository as unknown as {
   updateFilename: ReturnType<typeof vi.fn>
   findByIds: ReturnType<typeof vi.fn>
   findByIdsIncludingDeleted: ReturnType<typeof vi.fn>
+  hasPublishedReference: ReturnType<typeof vi.fn>
   findSoftDeletedBefore: ReturnType<typeof vi.fn>
   softDeleteByIds: ReturnType<typeof vi.fn>
   deleteByIds: ReturnType<typeof vi.fn>
@@ -54,6 +56,7 @@ describe('assetsService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockRepo.hasPublishedReference.mockResolvedValue(true)
   })
 
   it('upload stores metadata and variants', async () => {
@@ -69,8 +72,10 @@ describe('assetsService', () => {
         {
           variant: 'thumbnail',
           format: 'webp',
-          width: 120,
-          height: 120,
+          // PE-253: declared dims must cohere with the detected 4x3 JPEG
+          // (planned variant edges derive from detected original dims).
+          width: 4,
+          height: 3,
           contentBase64: Buffer.from('RIFFxxxxWEBP').toString('base64'),
         },
       ],
@@ -100,8 +105,8 @@ describe('assetsService', () => {
       expect.objectContaining({
         variant: 'thumbnail',
         format: 'webp',
-        width: 120,
-        height: 120,
+        width: 4,
+        height: 3,
         fileSize: 12,
         objectKey: expect.stringContaining('.webp'),
       })
@@ -278,7 +283,8 @@ describe('assetsService', () => {
       undefined,
       undefined,
       5 * 1024 * 1024,
-      2
+      // R31: cap must admit the fixture's detected 4x3 dims.
+      4
     )
 
     expect(mockRepo.createVariants).toHaveBeenCalledWith(db, [])
@@ -315,6 +321,7 @@ describe('assetsService', () => {
   })
 
   it('getPublicVariant resolves variant and returns object', async () => {
+    mockRepo.findById.mockResolvedValue({ id: 'a1', filename: 'photo.jpg', variants: [] })
     mockRepo.findVariant.mockResolvedValue({
       objectKey: 'assets/a1/thumbnail.webp',
       variant: 'thumbnail',
@@ -326,6 +333,30 @@ describe('assetsService', () => {
 
     const result = await assetsService.getPublicVariant(db, r2, 'a1', 'thumbnail', 'webp')
     expect(result?.variant.variant).toBe('thumbnail')
+  })
+
+  it('getPublicVariant refuses draft-only media (no published reference)', async () => {
+    mockRepo.findById.mockResolvedValue({ id: 'a1', filename: 'photo.jpg', variants: [] })
+    mockRepo.hasPublishedReference.mockResolvedValue(false)
+
+    const result = await assetsService.getPublicVariant(db, r2, 'a1', 'thumbnail', 'webp')
+    expect(result).toBeNull()
+    expect(mockRepo.findVariant).not.toHaveBeenCalled()
+    expect(r2.get).not.toHaveBeenCalled()
+  })
+
+  it('resolvePublicVariant refuses draft-only media (no published reference)', async () => {
+    mockRepo.findById.mockResolvedValue({
+      id: 'a1',
+      filename: 'photo.jpg',
+      originalKey: 'assets/a1/original.jpg',
+      mimeType: 'image/jpeg',
+      variants: [],
+    })
+    mockRepo.hasPublishedReference.mockResolvedValue(false)
+
+    const result = await assetsService.resolvePublicVariant(db, 'a1', 'medium', 'image/avif')
+    expect(result.success).toBe(false)
   })
 
   it('resolvePublicVariant negotiates AVIF > WebP > original', async () => {
@@ -540,7 +571,9 @@ describe('assetsService', () => {
 
     const result = await assetsService.gcSoftDeleted(db, r2, { olderThanDays: 30 })
 
-    expect(result).toEqual({ deletedIds: [], r2Failures: [] })
+    expect(result.deletedIds).toEqual([])
+    expect(result.r2Failures).toEqual([])
+    expect(result.r2Gc).toEqual({ deleted: 0, failed: 0 })
     expect(mockRepo.deleteByIds).not.toHaveBeenCalled()
     expect(r2.delete).not.toHaveBeenCalled()
   })

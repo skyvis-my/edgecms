@@ -12,13 +12,22 @@ import {
 
 const mockDb = {} as D1Database
 const mockR2 = {
+  head: vi.fn(async () => null),
   get: vi.fn(),
   put: vi.fn(),
+  delete: vi.fn(async () => {}),
 } as unknown as R2Bucket
+// R14 P1-11: durable direct-upload intents live in KV.
+const mockKvStore = new Map<string, string>()
+const mockCache = {
+  get: vi.fn(async (key: string) => mockKvStore.get(key) ?? null),
+  put: vi.fn(async (key: string, value: string) => void mockKvStore.set(key, value)),
+  delete: vi.fn(async (key: string) => void mockKvStore.delete(key)),
+}
 const mockLoggerError = vi.fn()
 
 vi.mock('cloudflare:workers', () => ({
-  env: { DB: mockDb, CACHE: {} as KVNamespace, MEDIA: mockR2 },
+  env: { DB: mockDb, CACHE: mockCache as unknown as KVNamespace, MEDIA: mockR2 },
 }))
 vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia(),
@@ -38,6 +47,15 @@ vi.mock('@/observability/logger', () => ({
   },
 }))
 vi.mock('../../assets/assets.service', () => ({
+  DIRECT_UPLOAD_INTENT_TTL_SECONDS: 3600,
+  directUploadIntentKey: (scope: string, id: string) => `direct-upload-intent:${scope}:${id}`,
+  readDirectUploadIntent: async (_kv: unknown, tenantId: string | undefined, assetId: string) => {
+    const raw = mockKvStore.get(`direct-upload-intent:${tenantId ?? 'global'}:${assetId}`)
+    return raw ? JSON.parse(raw) : null
+  },
+  clearDirectUploadIntent: async (_kv: unknown, tenantId: string | undefined, assetId: string) => {
+    mockKvStore.delete(`direct-upload-intent:${tenantId ?? 'global'}:${assetId}`)
+  },
   DEFAULT_ASSET_UPLOAD_MAX_BYTES: 5 * 1024 * 1024,
   DEFAULT_ASSET_UPLOAD_MAX_DIMENSION: 2048,
   DEFAULT_ASSET_ALLOWED_MIME_TYPES,
@@ -72,6 +90,7 @@ describe('assetsController', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockKvStore.clear()
   })
 
   it('POST /api/admin/assets/upload stores asset metadata + variants', async () => {
@@ -304,7 +323,7 @@ describe('assetsController', () => {
 
     const listRes = await makeTenantApp().handle(new Request('http://localhost/api/admin/assets'))
     expect(listRes.status).toBe(200)
-    expect(mockService.list).toHaveBeenCalledWith(mockDb, 't1')
+    expect(mockService.list).toHaveBeenCalledWith(mockDb, 't1', { deletedOnly: false })
 
     const detailRes = await makeTenantApp('t2').handle(
       new Request('http://localhost/api/admin/assets/a1')
@@ -387,6 +406,117 @@ describe('assetsController', () => {
     const body = (await response.json()) as { success: boolean; data: { deletedIds: string[] } }
     expect(body.success).toBe(true)
     expect(body.data.deletedIds).toEqual(['a1'])
+  })
+
+  // R14 P1-11: bare assetId in the URL is not PUT authority.
+  it('PUT /api/admin/assets/direct-upload/:assetId returns 404 without a durable intent', async () => {
+    mockService.getById.mockResolvedValue(undefined)
+    const response = await makeTenantApp().handle(
+      new Request('http://localhost/api/admin/assets/direct-upload/ast999', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'video/mp4' },
+        body: new Uint8Array([1, 2, 3]),
+      })
+    )
+    expect(response.status).toBe(404)
+    const body = (await response.json()) as { success: boolean; error?: { code?: string } }
+    expect(body.error?.code).toBe('UPLOAD_INTENT_NOT_FOUND')
+    expect(mockR2.put).not.toHaveBeenCalled()
+  })
+
+  it('PUT /api/admin/assets/direct-upload/:assetId streams to R2 under a durable intent', async () => {
+    mockService.getById.mockResolvedValue(undefined)
+    mockKvStore.set(
+      'direct-upload-intent:t1:ast123',
+      JSON.stringify({
+        mimeType: 'video/mp4',
+        size: 1048576,
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      })
+    )
+    ;(mockR2.put as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      async (_key: string, body: ReadableStream<Uint8Array>) => {
+        const reader = body.getReader()
+        for (;;) {
+          const { done } = await reader.read()
+          if (done) break
+        }
+        return { httpEtag: '"etag-123"', size: 4 }
+      }
+    )
+    const response = await makeTenantApp().handle(
+      new Request('http://localhost/api/admin/assets/direct-upload/ast123', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'video/mp4' },
+        body: new Uint8Array([1, 2, 3, 4]),
+      })
+    )
+    expect(response.status).toBe(200)
+    expect(mockR2.put).toHaveBeenCalledWith(
+      't1/ast123/original',
+      expect.anything(),
+      expect.anything()
+    )
+  })
+
+  it('PUT /api/admin/assets/direct-upload/:assetId returns 413 and deletes the object when bytes exceed intent size', async () => {
+    mockService.getById.mockResolvedValue(undefined)
+    mockKvStore.set(
+      'direct-upload-intent:t1:ast123',
+      JSON.stringify({
+        mimeType: 'video/mp4',
+        size: 2,
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      })
+    )
+    ;(mockR2.put as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      async (_key: string, body: ReadableStream<Uint8Array>) => {
+        const reader = body.getReader()
+        for (;;) {
+          const { done } = await reader.read()
+          if (done) break
+        }
+        return { httpEtag: '"etag-123"', size: 3 }
+      }
+    )
+    const response = await makeTenantApp().handle(
+      new Request('http://localhost/api/admin/assets/direct-upload/ast123', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'video/mp4' },
+        body: new Uint8Array([1, 2, 3]),
+      })
+    )
+    expect(response.status).toBe(413)
+    expect(mockR2.delete).toHaveBeenCalledWith('t1/ast123/original')
+  })
+
+  it('DELETE /api/admin/assets/direct-upload/:assetId aborts the staged object and intent', async () => {
+    mockService.getById.mockResolvedValue(undefined)
+    mockKvStore.set(
+      'direct-upload-intent:t1:ast123',
+      JSON.stringify({
+        mimeType: 'video/mp4',
+        size: 1048576,
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      })
+    )
+    const response = await makeTenantApp().handle(
+      new Request('http://localhost/api/admin/assets/direct-upload/ast123', { method: 'DELETE' })
+    )
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { success: boolean; data: { aborted: boolean } }
+    expect(body.data.aborted).toBe(true)
+    expect(mockR2.delete).toHaveBeenCalledWith('t1/ast123/original')
+    expect(mockKvStore.has('direct-upload-intent:t1:ast123')).toBe(false)
+  })
+
+  it('DELETE /api/admin/assets/direct-upload/:assetId refuses to abort a live asset object', async () => {
+    mockService.getById.mockResolvedValue({ id: 'ast123' })
+    const response = await makeTenantApp().handle(
+      new Request('http://localhost/api/admin/assets/direct-upload/ast123', { method: 'DELETE' })
+    )
+    expect(response.status).toBe(409)
+    expect(mockR2.delete).not.toHaveBeenCalled()
   })
 
   it('DELETE /api/admin/assets/:assetId returns 404 when asset does not exist', async () => {

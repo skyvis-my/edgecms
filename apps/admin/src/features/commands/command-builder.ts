@@ -29,6 +29,8 @@ export type CommandEnvelope = {
   optimisticVersion?: number
   transactionId?: string
   dryRun?: boolean
+  previewReceipt?: string
+  idempotencyKey?: string
   timestamp: string
 }
 

@@ -12,6 +12,7 @@ export const webhookEventType = createSchema(
     Type.Literal('entry.published'),
     Type.Literal('entry.unpublished'),
     Type.Literal('entry.scheduled'),
+    Type.Literal('entry.schedule_cancelled'),
     Type.Literal('entry.bulk_updated'),
     Type.Literal('relation.linked'),
     Type.Literal('relation.unlinked'),

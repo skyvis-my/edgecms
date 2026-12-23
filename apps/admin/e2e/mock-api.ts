@@ -21,6 +21,7 @@ export type Collection = {
     type: string
     required: boolean
     localizable: boolean
+    options?: { component: string }
   }>
   defaultLocale: string
   supportedLocales: string[]

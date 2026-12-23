@@ -61,7 +61,18 @@ async function nearestTransitionSecondsFromAggregate(
     now
   )
   if (future.length === 0) return null
-  return secondsUntilTimestamp(future.sort()[0] as string)
+  // PE-262: nearest by epoch — mixed ISO offsets sort wrong as strings.
+  const nowMs = Date.now()
+  let nearest: string | null = null
+  let nearestMs = Number.POSITIVE_INFINITY
+  for (const v of future) {
+    const ms = new Date(v).getTime()
+    if (Number.isFinite(ms) && ms > nowMs && ms < nearestMs) {
+      nearestMs = ms
+      nearest = v
+    }
+  }
+  return nearest ? secondsUntilTimestamp(nearest) : null
 }
 
 async function nearestTransitionSecondsFromRows(
@@ -83,9 +94,13 @@ function keepFutureTimestamps(
   values: Array<string | null | undefined>,
   now: string
 ): string[] {
+  const nowMs = new Date(now).getTime()
   return values
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
-    .filter((value) => value > now)
+    .filter((value) => {
+      const ms = new Date(value).getTime()
+      return Number.isFinite(ms) && ms > nowMs
+    })
 }
 
 function secondsUntilTimestamp(timestamp: string): number {
@@ -118,17 +133,23 @@ function smallerMs(left: number | null, right: number | null): number | null {
   return left < right ? left : right
 }
 
-function computeBoundedTTL(
+export function computeBoundedTTL(
   secondsUntilTransition: number | null,
   defaultTTL: number,
   minTTL = 60,
-  maxTTL = 3600
+  maxTTL = 3600,
+  hardMinTTL = 5
 ): number {
-  if (secondsUntilTransition === null) {
+  // R8 P2 (MAIN/SAAS parity): non-finite scan results must never propagate
+  // NaN into a KV TTL, and imminent transitions are honored below the
+  // anti-thrash floor (never below the 5s hard minimum) instead of
+  // serving the scheduled publish stale for a flat 60s.
+  if (secondsUntilTransition === null || !Number.isFinite(secondsUntilTransition)) {
     return Math.min(defaultTTL, maxTTL)
   }
+  const effectiveMin = secondsUntilTransition < minTTL ? hardMinTTL : minTTL
   const computedTTL = Math.min(defaultTTL, secondsUntilTransition)
-  return Math.max(minTTL, Math.min(computedTTL, maxTTL))
+  return Math.max(effectiveMin, Math.min(computedTTL, maxTTL))
 }
 
 export async function computeDynamicTTL(

@@ -1,10 +1,11 @@
 import type { ActorRole, TenantActorRole } from './rbac'
 import type { AccessTokenClaims } from './jwt'
 import {
-  getAuthRevision,
-  getPermissionRevision,
+  isGlobalRevisionRevoked,
   isRevisionFresh,
   isTokenFresh,
+  readAuthRevision,
+  readPermissionRevision,
 } from './auth-revision'
 
 export type FastPathActor = {
@@ -45,17 +46,13 @@ export async function resolveFastPathActor(input: {
 
     if (!isTokenFresh(claims.iat)) {
       const [storedRv, storedPv] = await Promise.all([
-        getAuthRevision(kv, claims.sub, claims.tid),
-        getPermissionRevision(kv, claims.tid),
+        readAuthRevision(kv, claims.sub, claims.tid),
+        readPermissionRevision(kv, claims.tid),
       ])
-      // Fail closed: an aged token whose revision store cannot answer
-      // (absent KV, missing keys, read error) is treated as revoked
-      // rather than silently accepted until expiry.
-      if (
-        storedRv === undefined ||
-        storedPv === undefined ||
-        !isRevisionFresh({ tokenRv: claims.rv, tokenPv: claims.pv, storedRv, storedPv })
-      ) {
+      // R11 P1-1 (MAIN parity): missing/unconfigured keys are OPEN (nothing
+      // to compare against — failing closed locked every bearer out at 60s
+      // on fresh tenants); a read ERROR fails closed.
+      if (!isRevisionFresh({ tokenRv: claims.rv, tokenPv: claims.pv, storedRv, storedPv })) {
         return { kind: 'stale' }
       }
     }
@@ -81,13 +78,13 @@ export async function resolveFastPathActor(input: {
 
   if (!isTokenFresh(claims.iat)) {
     // Global tokens carry the global-scope auth revision (minted rv).
-    // Same fail-closed rule as the tenant path: aged + unanswerable store
-    // (or a bumped revision) means the token is revoked.
-    const storedRv = await getAuthRevision(kv, claims.sub, 'global')
-    if (
-      storedRv === undefined ||
-      !isRevisionFresh({ tokenRv: claims.rv, storedRv })
-    ) {
+    // R11 P1-1/P2-21 (MAIN parity): missing key = no revocation recorded
+    // (open); read error or bumped revision revokes.
+    const storedGrv = await readAuthRevision(kv, claims.sub, 'global')
+    // R7 P1 (MAIN grv parity): no global revision was ever written for
+    // this user — missing means no revocation recorded, NOT stale.
+    // Treating undefined as stale killed every global token at 60s.
+    if (isGlobalRevisionRevoked({ tokenRv: claims.rv, storedGrv })) {
       return { kind: 'stale' }
     }
   }

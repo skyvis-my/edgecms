@@ -7,6 +7,7 @@ import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
+import { readCachedSession } from '@/lib/session-fetch'
 import type { CommandEnvelope } from './command-builder'
 import { logger } from '@/lib/logger'
 
@@ -33,14 +34,30 @@ export function useExecuteCommand() {
       // switch while the request is in flight cannot re-home the offline
       // replay under the new tenant.
       const capturedScope = commandScopeForTenant(getCurrentTenantSlug())
+      const capturedOwnerIdRaw = readCachedSession()?.user?.id
+      const capturedOwnerId =
+        typeof capturedOwnerIdRaw === 'string' && capturedOwnerIdRaw.length > 0
+          ? capturedOwnerIdRaw
+          : undefined
+      // R33 P2 (#12): mint the idempotency key BEFORE first dispatch so a
+      // lost-response queue+replay replays under the same key the server
+      // may already have committed (no duplicate creates on replay).
+      const keyedEnvelope: CommandEnvelope = envelope.idempotencyKey
+        ? envelope
+        : { ...envelope, idempotencyKey: crypto.randomUUID() }
       try {
-        return await edenPost<CommandResult>('/admin/commands', envelope)
+        // R35 P1-1: send the envelope key as the header too — the server
+        // prefers the header, so a minted header key shadowed the envelope
+        // key and offline replay re-executed under a different slot.
+        return await edenPost<CommandResult>('/admin/commands', keyedEnvelope, {
+          idempotencyKey: keyedEnvelope.idempotencyKey,
+        })
       } catch (error) {
         if (!canQueueOfflineMutation(error)) {
           throw error
         }
 
-        await queueCommand(envelope, capturedScope)
+        await queueCommand(keyedEnvelope, capturedScope, capturedOwnerId)
         if (typeof navigator !== 'undefined' && navigator.onLine) {
           void triggerSyncLazy().catch((syncError) => {
             logger.error('Failed to trigger sync for queued command:', syncError)
@@ -49,7 +66,7 @@ export function useExecuteCommand() {
 
         toast.success('Command queued for offline sync')
         return {
-          commandId: envelope.transactionId ?? crypto.randomUUID(),
+          commandId: keyedEnvelope.transactionId ?? crypto.randomUUID(),
           type: envelope.type,
           status: 'queued',
           executedAt: new Date().toISOString(),

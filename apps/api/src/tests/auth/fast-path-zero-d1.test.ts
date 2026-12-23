@@ -176,7 +176,7 @@ describe('stateless RBAC fast path: zero D1 session/membership reads', () => {
 
     expect(response.status).toBe(403)
     const body = (await response.json()) as { error?: { code?: string } }
-    expect(body.error?.code).toBe('TENANT_SUSPENDED')
+    expect(body.error?.code).toBe('FORBIDDEN')
   })
 
   it('still rejects stale tokens with TOKEN_STALE (never downgrades to DB)', async () => {

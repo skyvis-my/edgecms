@@ -1,4 +1,4 @@
-import { and, count, eq } from 'drizzle-orm'
+import { and, count, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { tenantUsers, user } from '@/database/schema'
 
@@ -10,6 +10,7 @@ type AdminUserListingRow = {
   updatedAt: Date | string | number | null
   globalRole: string | null
   tenantRole: string | null
+  emailVerified: boolean | null
 }
 
 export const usersRepository = {
@@ -28,6 +29,7 @@ export const usersRepository = {
       updatedAt: user.updatedAt,
       globalRole: user.role,
       tenantRole: tenantUsers.role,
+      emailVerified: user.emailVerified,
     }
 
     if (tenantId) {
@@ -38,15 +40,19 @@ export const usersRepository = {
           tenantUsers,
           and(eq(tenantUsers.userId, user.id), eq(tenantUsers.tenantId, tenantId))
         )
+        .orderBy(user.createdAt)
         .limit(limit)
         .offset(offset)
         .all()
     }
 
+    // Global scope: do NOT join tenant_users — an unscoped join multiplies
+    // rows per membership and attributes an arbitrary tenant's role. The
+    // honest tenantRole in a global listing is NULL (MAIN parity).
     return db
-      .select(selection)
+      .select({ ...selection, tenantRole: sql<string | null>`NULL` })
       .from(user)
-      .leftJoin(tenantUsers, eq(tenantUsers.userId, user.id))
+      .orderBy(user.createdAt)
       .limit(limit)
       .offset(offset)
       .all()
@@ -62,9 +68,16 @@ export const usersRepository = {
     return rows[0]?.id ?? undefined
   },
 
+  async hasAnyUser(db: Database): Promise<boolean> {
+    const rows = await db.select({ id: user.id }).from(user).limit(1)
+    return rows.length > 0
+  },
+
   async countAll(db: Database): Promise<number> {
     const rows = await db.select({ value: count(user.id) }).from(user)
     const value = rows[0]?.value
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
   },
+
+  // PE-245: hasAnyUser above is the LIMIT 1 probe used by signup-policy.
 }

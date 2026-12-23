@@ -1,8 +1,10 @@
 import { Elysia, t } from 'elysia'
+import { resolveFreshGlobalRole } from '@/auth/rbac'
 import { assetsService } from '@/assets/assets.service'
 import type { Env } from '@/env'
 import { parsePublicFilters } from '@/public/query-filter'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { tenantsService } from '@/tenants/tenants.service'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { publicService, type ImageTransformOptions } from './public.service'
 import { isIfNoneMatch, serveByteRangeRequest, buildImmutableNotModifiedResponse } from './http-validators'
@@ -10,11 +12,14 @@ import { publicRepository } from './public.repository'
 import type { CollectionRow } from '@/collections/collections.repository'
 import { generatePreviewToken, toPreviewTokenClaims, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
-import { isSuperAdminUser } from '@/auth/super-admin'
+import { hasSuperAdminRole,
+  isSuperAdminUser } from '@/auth/super-admin'
 import { isPlaceholderAuthSecret } from '@/auth/secret-placeholders'
 import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
 import { createDb } from '@/database/db'
+import { clampPage, clampPerPage } from '@/shared/utils/pagination'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { isLocaleCode } from '@/shared/schemas/locale'
 
 type CacheHeaders = Record<string, string | number | string[] | undefined>
 const PUBLIC_STALE_WHILE_REVALIDATE_SECONDS = 300
@@ -89,10 +94,39 @@ function resolvePreviewSecret(workerEnv: Env | undefined): string | undefined {
   return auth ? auth : undefined
 }
 
+/** R41 PE-32: a settled (paid) response must never be shared-cacheable.
+ * Asset handlers build immutable headers on returned Response objects,
+ * which Elysia set.headers cannot override after the fact — rebuild the
+ * response with no-store caching when the x402 gate settled. */
+export function withX402SettledNoStore(response: Response, settled: boolean): Response {
+  if (!settled) return response
+  const headers = new Headers(response.headers)
+  headers.set('Cache-Control', 'no-store')
+  headers.set('CDN-Cache-Control', 'no-store')
+  return new Response(response.body, { status: response.status, headers })
+}
+
 function setPublicMissCache(headers: CacheHeaders) {
   headers['Cache-Control'] = 'no-store'
   headers['CDN-Cache-Control'] = 'no-store'
   headers['x-edgecms-cache'] = 'miss'
+}
+
+/**
+ * `locale` is interpolated into KV snapshot keys, `cache_tags` rows and entry
+ * `data` objects, so an unvalidated value lets any visitor mint unbounded
+ * cache/tag rows. Deny instead of coercing (MAIN parity).
+ */
+function resolvePublicLocale(raw: unknown): { ok: true; locale: string } | { ok: false } {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  const candidate = value || 'en'
+  return isLocaleCode(candidate) ? { ok: true, locale: candidate } : { ok: false }
+}
+
+function rejectInvalidLocale(set: { status?: number | string; headers: CacheHeaders }) {
+  set.status = 400
+  setPublicMissCache(set.headers)
+  return { error: 'Invalid locale parameter' }
 }
 
 import { generateWeakETag } from './etag'
@@ -106,20 +140,27 @@ function respondWithSnapshot(
     debugHeaders?: Record<string, string>
     etag?: string
     rawJson?: string
+    noStore?: boolean
+    populateTruncated?: boolean
   },
   payload: unknown,
   ifNoneMatch: string | null
 ): Response | unknown {
   const cacheTag = cache.cacheTag
   const etag = cache.etag ?? generateWeakETag(cacheTag, payload)
-  if (isIfNoneMatch(ifNoneMatch, etag)) {
+  // R43 PE-214: no-store payloads never short-circuit to 304 (MAIN parity).
+  // PE-249: settled paid responses never 304 — the payer gets the
+  // full no-store body, not a bodyless revalidation of free content.
+  if (!cache.noStore && set.headers['X-402-Settled'] !== 'true' && isIfNoneMatch(ifNoneMatch, etag)) {
     setPublicCacheHeaders(
       set.headers,
       cacheTag,
       cache.browserTTL,
       cache.cdnTTL,
       cache.debugHeaders,
-      etag
+      etag,
+      cache.noStore,
+      cache.populateTruncated
     )
     const responseHeaders: Record<string, string> = {}
     for (const [k, v] of Object.entries(set.headers)) {
@@ -139,7 +180,9 @@ function respondWithSnapshot(
     cache.browserTTL,
     cache.cdnTTL,
     cache.debugHeaders,
-    etag
+    etag,
+    cache.noStore,
+    cache.populateTruncated
   )
 
   if (cache.rawJson) {
@@ -166,8 +209,21 @@ function setPublicCacheHeaders(
   browserTTL: number,
   cdnTTL: number,
   debugHeaders?: Record<string, string>,
-  etag?: string
+  etag?: string,
+  noStore?: boolean,
+  populateTruncated?: boolean
 ) {
+  // PE-247: surface degradation before any early return (MAIN parity).
+  if (populateTruncated) {
+    headers['X-EdgeCMS-Populate-Truncated'] = 'depth'
+  }
+  // R39 P2-24: x402-settled responses carry paid content — never publicly
+  // cacheable (MAIN parity). R43 PE-214: populated/no-store snapshots
+  // (meta.noStore) take the same miss-cache path instead of public/SWR.
+  if (noStore || headers['X-402-Settled'] === 'true') {
+    setPublicMissCache(headers)
+    return
+  }
   headers['Cache-Control'] =
     `public, max-age=${browserTTL}, ` +
     `stale-while-revalidate=${PUBLIC_STALE_WHILE_REVALIDATE_SECONDS}, ` +
@@ -179,7 +235,7 @@ function setPublicCacheHeaders(
   // Origin must stay in Vary: the global CORS hook already emitted it, and
   // overwriting it would let an edge cache serve one origin's ACAO response
   // to every other origin. X-402-Require likewise gates the 402 challenge.
-  headers.Vary = 'Origin, Accept-Encoding, X-402-Require'
+  headers.Vary = 'Origin, Accept-Encoding, X-402-Require, Access-Control-Request-Method, Access-Control-Request-Headers'
   headers['Cache-Tag'] = cacheTag
   if (etag) {
     headers.ETag = etag
@@ -208,12 +264,22 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   .use(betterAuthPlugin)
   .get('/assets/:assetId/:variant/:format', {
     params: t.Object({
-      assetId: t.String({ minLength: 1 }),
-      variant: t.String({ minLength: 1 }),
-      format: t.String({ minLength: 1 }),
+      assetId: t.String({ minLength: 1, maxLength: 64 }),
+      variant: t.String({ minLength: 1, maxLength: 64 }),
+      format: t.String({ minLength: 1, maxLength: 32 }),
     }),
   }, async (ctx) => {
-    const { params, query, set, request, db, r2, tenantCtx } = ctx
+    const { params, query, set, request, db, r2, kv, tenantCtx, workerEnv } = ctx
+    // R40 PE-32: asset routes honor the same explicit x402 opt-in signal
+    // as entry routes. No collection slug is known at asset scope;
+    // referencing-collection inference needs an asset->collection index
+    // and is deferred (entries reference assets only inside JSON data).
+    const x402Res = await handleX402Gate(ctx, {
+      secret: resolveX402Secret(workerEnv) ?? '',
+      kv,
+    })
+    if (x402Res) return x402Res
+    const x402Settled = set.headers['X-402-Settled'] === 'true'
     const result = await assetsService.getPublicVariant(
       db,
       r2,
@@ -243,7 +309,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         return { error: fallback.error.message }
       }
 
-      return fallback.data
+      return withX402SettledNoStore(fallback.data, x402Settled)
     }
 
     const tenantScope = tenantCtx?.tenant.id || 'global'
@@ -257,7 +323,8 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         result.object.httpMetadata?.contentType ?? `image/${params.format}`,
       'Cache-Control': 'public, max-age=31536000, immutable',
       'CDN-Cache-Control': 'public, max-age=31536000',
-      'Vary': 'Accept',
+      'X-Content-Type-Options': 'nosniff',
+      'Vary': 'Origin, Accept, x-edgecms-raw-image',
       'x-edgecms-cache': 'hit',
       'Accept-Ranges': 'bytes',
       'Cache-Tag': `t:${tenantScope}:a:${params.assetId}`,
@@ -267,7 +334,10 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     }
 
     if (etag && isIfNoneMatch(ifNoneMatch, etag)) {
-      return buildImmutableNotModifiedResponse(`t:${tenantScope}:a:${params.assetId}`, etag)
+      return withX402SettledNoStore(
+        buildImmutableNotModifiedResponse(`t:${tenantScope}:a:${params.assetId}`, etag),
+        x402Settled
+      )
     }
 
     if (rangeHeader) {
@@ -281,20 +351,33 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         getSlice: (offset, length) =>
           r2.get(result.variant.objectKey, { range: { offset, length } }),
       })
-      if (rangeResponse) return rangeResponse
+      if (rangeResponse) return withX402SettledNoStore(rangeResponse, x402Settled)
     }
 
-    return new Response(result.object.body, {
-      headers: assetHeaders,
-    })
+    return withX402SettledNoStore(
+      new Response(result.object.body, {
+        headers: assetHeaders,
+      }),
+      x402Settled
+    )
   })
   .get('/assets/:assetId/:variant', {
     params: t.Object({
-      assetId: t.String({ minLength: 1 }),
-      variant: t.String({ minLength: 1 }),
+      assetId: t.String({ minLength: 1, maxLength: 64 }),
+      variant: t.String({ minLength: 1, maxLength: 64 }),
     }),
   }, async (ctx) => {
-    const { params, query, set, request, db, r2, tenantCtx } = ctx
+    const { params, query, set, request, db, r2, kv, tenantCtx, workerEnv } = ctx
+    // R40 PE-32: asset routes honor the same explicit x402 opt-in signal
+    // as entry routes. No collection slug is known at asset scope;
+    // referencing-collection inference needs an asset->collection index
+    // and is deferred (entries reference assets only inside JSON data).
+    const x402Res = await handleX402Gate(ctx, {
+      secret: resolveX402Secret(workerEnv) ?? '',
+      kv,
+    })
+    if (x402Res) return x402Res
+    const x402Settled = set.headers['X-402-Settled'] === 'true'
     const transform = parseImageTransformQuery(query as Record<string, string | undefined>)
 
     const result = await publicService.getAssetVariant({
@@ -317,14 +400,24 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: result.error.message }
     }
 
-    return result.data
+    return withX402SettledNoStore(result.data, x402Settled)
   })
   .get('/assets/:assetId', {
     params: t.Object({
-      assetId: t.String({ minLength: 1 }),
+      assetId: t.String({ minLength: 1, maxLength: 64 }),
     }),
   }, async (ctx) => {
-    const { params, query, set, request, db, r2, tenantCtx } = ctx
+    const { params, query, set, request, db, r2, kv, tenantCtx, workerEnv } = ctx
+    // R40 PE-32: asset routes honor the same explicit x402 opt-in signal
+    // as entry routes. No collection slug is known at asset scope;
+    // referencing-collection inference needs an asset->collection index
+    // and is deferred (entries reference assets only inside JSON data).
+    const x402Res = await handleX402Gate(ctx, {
+      secret: resolveX402Secret(workerEnv) ?? '',
+      kv,
+    })
+    if (x402Res) return x402Res
+    const x402Settled = set.headers['X-402-Settled'] === 'true'
     const transform = parseImageTransformQuery(query as Record<string, string | undefined>)
 
     const result = await publicService.getAssetVariant({
@@ -347,22 +440,26 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: result.error.message }
     }
 
-    return result.data
+    return withX402SettledNoStore(result.data, x402Settled)
   })
   .get('/:collectionSlug', {
     params: t.Object({
-      collectionSlug: t.String({ minLength: 1 }),
+      collectionSlug: t.String({ minLength: 1, maxLength: 255 }),
     }),
     query: t.Object({
       locale: t.Optional(t.String()),
       page: t.Optional(t.String()),
       perPage: t.Optional(t.String()),
-      sort: t.Optional(t.String()),
+      // R5 P2 #48: lexical search text (MAIN parity, 512 cap mirrors MAIN).
+      q: t.Optional(t.String({ maxLength: 512 })),
+      sort: t.Optional(t.String({ maxLength: 512 })),
     }),
   }, async (ctx) => {
     const { params, query, set, request, db, kv, tenantCtx, workerEnv } = ctx
-    const page = parsePositiveInt(query.page as string | undefined, 1)
-    const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
+    // R31 P2 (Pub-F5): MAIN parity — clamp page/perPage to the page window
+    // and cap sort length so raw keys cannot mint unbounded KV entries.
+    const perPage = clampPerPage(parsePositiveInt(query.perPage as string | undefined, 20))
+    const page = clampPage(parsePositiveInt(query.page as string | undefined, 1), perPage)
 
     const x402Res = await handleX402Gate(ctx, {
       secret: resolveX402Secret(workerEnv) ?? '',
@@ -391,16 +488,20 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return collectionLookup
     }
 
+    const localeResult = resolvePublicLocale(query.locale)
+    if (!localeResult.ok) return rejectInvalidLocale(set)
+
     const result = await publicService.getCollectionList({
       db,
       kv,
       collectionSlug: params.collectionSlug,
-      locale: (query.locale as string) || 'en',
+      locale: localeResult.locale,
       page,
       perPage,
       tenantId: tenantCtx?.tenant.id,
       filters,
       sort,
+      searchQuery: query.q,
       resolveCollection,
       waitUntil: ctx,
     })
@@ -410,7 +511,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         db,
         kv,
         collectionSlug: params.collectionSlug,
-        locale: (query.locale as string) || 'en',
+        locale: localeResult.locale,
         tenantId: tenantCtx?.tenant.id,
         resolveCollection,
         waitUntil: ctx,
@@ -446,13 +547,16 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     }),
     query: t.Object({
       locale: t.Optional(t.String()),
-      populate: t.Optional(t.String()),
+      populate: t.Optional(t.String({ maxLength: 512 })),
       depth: t.Optional(t.String()),
     }),
   }, async (ctx) => {
     const { params, query, set, db, kv, tenantCtx, workerEnv, request } = ctx
     const depthParam = Number.parseInt((query.depth as string) || '1', 10)
     const depth = Math.min(Math.max(depthParam, 1), 3)
+
+    const localeResult = resolvePublicLocale(query.locale)
+    if (!localeResult.ok) return rejectInvalidLocale(set)
 
     const x402Res = await handleX402Gate(ctx, {
       secret: resolveX402Secret(workerEnv) ?? '',
@@ -466,7 +570,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       kv,
       collectionSlug: params.collectionSlug,
       idOrSlug: params.entryIdOrSlug,
-      locale: (query.locale as string) || 'en',
+      locale: localeResult.locale,
       populateParam: (query.populate as string) || '',
       depth,
       tenantId: tenantCtx?.tenant.id,
@@ -496,6 +600,9 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   }, async (ctx) => {
     const { params, query, set, db, kv, tenantCtx, workerEnv, request } = ctx
 
+    const localeResult = resolvePublicLocale(query.locale)
+    if (!localeResult.ok) return rejectInvalidLocale(set)
+
     const x402Res = await handleX402Gate(ctx, {
       secret: resolveX402Secret(workerEnv) ?? '',
       collectionSlug: params.collectionSlug,
@@ -507,7 +614,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       db,
       kv,
       collectionSlug: params.collectionSlug,
-      locale: (query.locale as string) || 'en',
+      locale: localeResult.locale,
       tenantId: tenantCtx?.tenant.id,
     })
 
@@ -535,17 +642,31 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       ttlSeconds: t.Optional(t.Number()),
     }, { additionalProperties: false } ),
   }, async (ctx) => {
-    const { body, params, set, tenantCtx, workerEnv, user, session, request } = ctx
+    const { body, params, set, tenantCtx, workerEnv, user, session, request, db } = ctx
 
     // MAIN parity: minting is an editor+ capability. The route previously had no
     // auth gate at all, so anyone could mint a server-signed draft-preview token
     // for an arbitrary tenant/entry.
     const userRole = (user as { role?: unknown } | undefined)?.role
     const sessionRole = (session as { role?: unknown } | undefined)?.role
-    const isSuperAdmin = isSuperAdminUser(
+    let isSuperAdmin = isSuperAdminUser(
       user as { email?: string | null; emailVerified?: boolean | null; role?: unknown } | undefined,
       workerEnv ?? {}
     )
+    // R29 P2 (A4, MAIN parity): role-claim super-admin mints re-verify
+    // against fresh D1 and fail CLOSED when the fresh read is unavailable.
+    if (hasSuperAdminRole(userRole)) {
+      const mintUserId =
+        (user as { id?: unknown } | undefined)?.id ??
+        (session as { userId?: unknown } | undefined)?.userId
+      const freshRole =
+        typeof mintUserId === 'string' && mintUserId
+          ? await resolveFreshGlobalRole(db, mintUserId)
+          : undefined
+      if (freshRole === undefined || !hasSuperAdminRole(freshRole)) {
+        isSuperAdmin = false
+      }
+    }
     // Role authority for a tenant mount is the MEMBERSHIP role in that
     // tenant, not the global account role: a tenant editor with a global
     // viewer role must be able to mint, and a tenant viewer holding a
@@ -597,6 +718,49 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: 'Preview signing secret is not configured' }
     }
 
+    // R6 P1 (MAIN parity): when the tenant declares front-end origins, the
+    // mint target must be one of them; no declared origins -> no restriction.
+    if (body.previewUrl) {
+      try {
+        const tenantResult = await tenantsService.findByIdOrSlug(createDb((workerEnv as Env).DB), tenantSlug).catch(() => null)
+        const tenantRow = tenantResult?.success ? tenantResult.data : null
+        // R39 P3-46: lookup failure must not silently drop the origin pin.
+        if (!tenantResult?.success) {
+          set.status = 403
+          return { error: 'Preview URL origin could not be verified' }
+        }
+        const declared: string[] = []
+        for (const candidate of [tenantRow?.targetUrl, tenantRow?.corsOrigin]) {
+          if (typeof candidate !== 'string' || !candidate) continue
+          for (const part of candidate.split(',')) {
+            try {
+              const parsed = new URL(part.trim())
+              if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin !== 'null' && !declared.includes(parsed.origin)) {
+                declared.push(parsed.origin)
+              }
+            } catch {
+              // Malformed declared value contributes no origin.
+            }
+          }
+        }
+        // R41 PE-61: fail closed — a previewUrl mint with no declared
+        // tenant origins would pin the token to an arbitrary origin.
+        if (declared.length === 0) {
+          set.status = 403
+          return { error: 'Preview URL origin cannot be verified: tenant declares no front-end origins (targetUrl/corsOrigin)' }
+        }
+        if (declared.length > 0) {
+          const targetOrigin = new URL(body.previewUrl, 'http://localhost:3000').origin
+          if (!declared.includes(targetOrigin)) {
+            set.status = 403
+            return { error: 'Preview URL origin is not a declared tenant front-end origin' }
+          }
+        }
+      } catch {
+        // Unparseable previewUrl: generatePreviewToken validates downstream.
+      }
+    }
+
     const result = await generatePreviewToken({
       tenantSlug,
       entrySlug: body.entrySlug,
@@ -611,7 +775,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   })
   .post('/preview-token/verify', {
     body: t.Object({
-      token: t.String(),
+      token: t.String({ minLength: 1, maxLength: 4096 }),
     }, { additionalProperties: false } ),
   }, async (ctx) => {
     const { body, params, set, tenantCtx, workerEnv } = ctx

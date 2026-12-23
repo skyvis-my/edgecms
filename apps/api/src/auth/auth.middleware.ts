@@ -12,6 +12,21 @@ import { getRequestUrl } from '@/shared/utils/request-url'
 import { type Auth, createAuthForEnv } from './auth'
 import { getSessionForRequest, getSessionResponseHeaders } from './session-cache'
 import { getCachedFastActor } from '@/tenants/tenant-cache'
+import { extractTenantSlug } from '@/tenants/tenant-path'
+import { hasSuperAdminRole } from './super-admin'
+import { isPrivilegedRoleClaim, resolveFreshGlobalRole } from './rbac'
+
+/**
+ * R16 P1 (MAIN parity): fresh-verify privileged claimed roles for derive
+ * gates; failed/missing reads strip to viewer. No DB binding keeps claim.
+ */
+async function verifiedClaimedRole(userId: string, claimedRole: string): Promise<string> {
+  if (!isPrivilegedRoleClaim(claimedRole)) return claimedRole
+  const d1 = (env as unknown as Env).DB
+  if (!d1) return claimedRole
+  const fresh = await resolveFreshGlobalRole(createDb(d1), userId)
+  return fresh ?? 'viewer'
+}
 
 export const handleBetterAuth = (request: Request) => {
   const typedEnv = env as unknown as Env
@@ -97,14 +112,19 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
     auth: {
       async derive({ status, request }) {
         const pathname = getRequestUrl(request).pathname
-        if (pathname !== '/api/me') {
+        if (pathname !== '/api/me' && pathname !== '/api/me/tenants') {
           const cached = getCachedFastActor(request)
           if (cached) {
             const fast = cached.actor
             const email = fast.actorEmail ?? ''
-            const role = fast.isSuperAdminByToken
+            const claimedRole = fast.isSuperAdminByToken
               ? 'super_admin'
               : (fast.actorRole ?? 'viewer')
+            // R17 P1-03: super_admin claims verify even on tenant paths.
+            const role =
+              extractTenantSlug(pathname) === undefined || hasSuperAdminRole(claimedRole)
+                ? await verifiedClaimedRole(fast.actorId, claimedRole)
+                : claimedRole
             return {
               user: {
                 id: fast.actorId,
@@ -130,9 +150,27 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
 
         if (!result) return status(401)
 
+        // /api/me* is identity display on the session source of truth (the
+        // fast path already exempts it); privilege gates on every other
+        // route fresh-verify. Display carries no authority by itself.
+        const sessionRole =
+          pathname === '/api/me' || pathname.startsWith('/api/me/')
+            ? typeof result.user.role === 'string'
+              ? result.user.role
+              : 'viewer'
+            : await verifiedClaimedRole(
+                result.user.id,
+                typeof result.user.role === 'string' ? result.user.role : 'viewer'
+              )
+        if (sessionRole === result.user.role) {
+          return {
+            user: result.user,
+            session: result.session,
+          }
+        }
         return {
-          user: result.user,
-          session: result.session,
+          user: { ...result.user, role: sessionRole },
+          session: { ...result.session, role: sessionRole },
         }
       },
     },

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { z } from 'zod'
 import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/features/assets/file-policy'
 import {
@@ -47,6 +47,8 @@ export type Tenant = {
   createdAt: string
   updatedAt: string
   userCount?: number
+  /** Caller's membership role when loaded via /me/tenants. */
+  role?: string
 }
 
 export type TenantDetail = Tenant & {
@@ -57,8 +59,8 @@ type CreateTenantInput = {
   name: string
   slug: string
   localeCatalog?: string[]
-  targetUrl?: string
-  corsOrigin?: string
+  targetUrl?: string | null
+  corsOrigin?: string | null
   mediaUploadMaxBytes?: number
   mediaUploadMaxDimension?: number
   mediaAllowedMimeTypes?: string[]
@@ -111,13 +113,13 @@ const updateTenantDescriptor: OfflineMutationDescriptor<{
   input: UpdateTenantInput
 }> = {
   method: 'PUT',
-  path: ({ slug }) => `/admin/tenants/${slug}`,
+  path: ({ slug }) => `/admin/tenants/${encodeURIComponent(slug)}`,
   body: ({ input }) => input,
 }
 
 const deleteTenantDescriptor: OfflineMutationDescriptor<string> = {
   method: 'DELETE',
-  path: (slug) => `/admin/tenants/${slug}`,
+  path: (slug) => `/admin/tenants/${encodeURIComponent(slug)}`,
 }
 
 const addTenantUserDescriptor: OfflineMutationDescriptor<{
@@ -125,7 +127,7 @@ const addTenantUserDescriptor: OfflineMutationDescriptor<{
   input: AddTenantUserInput
 }> = {
   method: 'POST',
-  path: ({ slug }) => `/admin/tenants/${slug}/users`,
+  path: ({ slug }) => `/admin/tenants/${encodeURIComponent(slug)}/users`,
   body: ({ input }) => ({
     ...input,
     role: parseTenantUserRole(input.role),
@@ -134,7 +136,7 @@ const addTenantUserDescriptor: OfflineMutationDescriptor<{
 
 const removeTenantUserDescriptor: OfflineMutationDescriptor<{ slug: string; userId: string }> = {
   method: 'DELETE',
-  path: ({ slug, userId }) => `/admin/tenants/${slug}/users/${userId}`,
+  path: ({ slug, userId }) => `/admin/tenants/${encodeURIComponent(slug)}/users/${encodeURIComponent(userId)}`,
 }
 
 const updateTenantUserRoleDescriptor: OfflineMutationDescriptor<{
@@ -143,7 +145,7 @@ const updateTenantUserRoleDescriptor: OfflineMutationDescriptor<{
   role: TenantUserRole
 }> = {
   method: 'PUT',
-  path: ({ slug, userId }) => `/admin/tenants/${slug}/users/${userId}`,
+  path: ({ slug, userId }) => `/admin/tenants/${encodeURIComponent(slug)}/users/${encodeURIComponent(userId)}`,
   body: ({ role }) => ({ role }),
 }
 
@@ -179,10 +181,20 @@ export function useTenants(enabled = true, options?: TenantsQueryOptions) {
   })
 }
 
+export function useMyTenants(userId: unknown) {
+  const workspaceUserId = typeof userId === 'string' ? userId : null
+  return useQuery({
+    queryKey: [...tenantsKeys.all, 'mine', workspaceUserId],
+    staleTime: 60_000,
+    queryFn: ({ signal }) => edenGet<Tenant[]>('/me/tenants', { signal }),
+    enabled: !!workspaceUserId,
+  })
+}
+
 export function useTenant(slug: string) {
   return useQuery({
     queryKey: tenantsKeys.detail(slug),
-    queryFn: async ({ signal }) => edenGet<TenantDetail>(`/admin/tenants/${slug}`, { signal }),
+    queryFn: async ({ signal }) => edenGet<TenantDetail>(`/admin/tenants/${encodeURIComponent(slug)}`, { signal }),
     enabled: !!slug,
     staleTime: 10 * 60 * 1000,
   })
@@ -216,7 +228,7 @@ export function useUpdateTenant() {
     { previousTenants: Tenant[]; previousDetail: TenantDetail | null; slug: string }
   >({
     descriptor: updateTenantDescriptor,
-    runOnline: ({ slug, input }) => edenPut<Tenant>(`/admin/tenants/${slug}`, input),
+    runOnline: ({ slug, input }) => edenPut<Tenant>(`/admin/tenants/${encodeURIComponent(slug)}`, input),
     buildOfflineResult: (queryClient, { slug, input }) => {
       const cached = queryClient.getQueryData<TenantDetail>(tenantsKeys.detail(slug))
       return {
@@ -262,7 +274,7 @@ export function useUpdateTenant() {
 export function useDeleteTenant() {
   return useOfflineMutation<void, string, { previousTenants: Tenant[] }>({
     descriptor: deleteTenantDescriptor,
-    runOnline: (slug) => edenDelete(`/admin/tenants/${slug}`),
+    runOnline: (slug) => edenDelete(`/admin/tenants/${encodeURIComponent(slug)}`),
     buildOfflineResult: () => undefined,
     onMutateOptimistic: async (queryClient, slug) => {
       const previousTenants = await snapshotListQuery<Tenant>(queryClient, tenantsKeys.all)
@@ -280,6 +292,49 @@ export function useDeleteTenant() {
   })
 }
 
+// R33 P2 (#13): signup-invite client (SAAS parity) — PUB already ships the
+// /api/admin/invites backend; the dialog previously called useAddTenantUser
+// with the email AS userId and claimed an invite was sent.
+type CreateSignupInviteInput = {
+  email: string
+  tenantSlug: string
+  tenantRole: TenantUserRole
+  customRoleId?: string | null
+  expiresInHours?: number
+}
+
+type SignupInviteResult = {
+  token: string
+  signUpPath: string
+  emailed: boolean
+  invite: {
+    id: string
+    email: string
+    tenantRole: string | null
+    customRoleId: string | null
+    expiresAt: string
+    status: string
+  }
+}
+
+export function useCreateSignupInvite() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    // R41 PE-96: call the tenant-scoped invite route (added in
+    // tenants.controller.ts) — the global /admin/invites route is
+    // super-admin-only. PUB invites carry no customRoleId.
+    mutationFn: (input: CreateSignupInviteInput) =>
+      edenPost<SignupInviteResult>(`/admin/tenants/${encodeURIComponent(input.tenantSlug)}/invites`, {
+        email: input.email,
+        role: parseTenantUserRole(input.tenantRole),
+        expiresInHours: input.expiresInHours,
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['users'] })
+    },
+  })
+}
+
 export function useAddTenantUser() {
   return useOfflineMutation<
     TenantUser,
@@ -288,7 +343,7 @@ export function useAddTenantUser() {
   >({
     descriptor: addTenantUserDescriptor,
     runOnline: ({ slug, input }) =>
-      edenPost<TenantUser>(`/admin/tenants/${slug}/users`, {
+      edenPost<TenantUser>(`/admin/tenants/${encodeURIComponent(slug)}/users`, {
         ...input,
         role: parseTenantUserRole(input.role),
       }),
@@ -328,7 +383,7 @@ export function useRemoveTenantUser() {
     { previousDetail: TenantDetail | null; slug: string }
   >({
     descriptor: removeTenantUserDescriptor,
-    runOnline: ({ slug, userId }) => edenDelete(`/admin/tenants/${slug}/users/${userId}`),
+    runOnline: ({ slug, userId }) => edenDelete(`/admin/tenants/${encodeURIComponent(slug)}/users/${encodeURIComponent(userId)}`),
     buildOfflineResult: () => undefined,
     onMutateOptimistic: async (queryClient, { slug, userId }) => {
       const previousDetail = await snapshotDetailQuery<TenantDetail>(
@@ -360,7 +415,7 @@ export function useUpdateTenantUserRole() {
   >({
     descriptor: updateTenantUserRoleDescriptor,
     runOnline: ({ slug, userId, role }) =>
-      edenPut<TenantUser>(`/admin/tenants/${slug}/users/${userId}`, { role }),
+      edenPut<TenantUser>(`/admin/tenants/${encodeURIComponent(slug)}/users/${encodeURIComponent(userId)}`, { role }),
     buildOfflineResult: (_queryClient, { userId, role }) => ({
       id: userId,
       email: '',

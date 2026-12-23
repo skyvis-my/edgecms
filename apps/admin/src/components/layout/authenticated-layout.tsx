@@ -1,4 +1,4 @@
-import { Outlet } from '@tanstack/react-router'
+import { Outlet, useLocation } from '@tanstack/react-router'
 import { useEffect } from 'react'
 import { AppSidebar } from '@/components/layout/app-sidebar'
 import { SkipToMain } from '@/components/skip-to-main'
@@ -15,12 +15,17 @@ type AuthenticatedLayoutProps = {
 }
 
 export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
+  const { pathname } = useLocation()
+  const entries = /^\/tenants\/[^/]+\/collections\/[^/]+\/entries(?:\/([^/]+))?\/?$/.exec(pathname)
   const defaultOpen = getCookie('sidebar_state') !== 'false'
 
   useEffect(() => {
+    let focusedPath: string | undefined
     const focusMain = () => {
+      if (focusedPath === window.location.pathname) return
       const main = document.getElementById('content')
       if (!main) return
+      focusedPath = window.location.pathname
       main.setAttribute('tabindex', '-1')
       main.focus()
     }
@@ -51,7 +56,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
     <SyncProvider>
       <SearchProvider>
         <LayoutProvider>
-          <SidebarProvider defaultOpen={defaultOpen}>
+          <SidebarProvider defaultOpen={defaultOpen} focused={!!entries?.[1]}>
             <SkipToMain />
             <AppSidebar />
             <SidebarInset
@@ -61,7 +66,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
                 'has-data-[layout=fixed]:h-svh',
 
                 'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100svh-(var(--spacing)*4))]',
-                luxuryMotion.shell
+                !entries && luxuryMotion.shell
               )}
             >
               {children ?? <Outlet />}

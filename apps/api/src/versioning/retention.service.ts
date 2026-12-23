@@ -2,8 +2,38 @@ import { and, desc, eq, inArray, lt } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entryVersions } from '@/database/schema'
 import { type EntryVersionRow, entriesRepository } from '@/entries/entries.repository'
+import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 
 type VersionMetadata = Pick<EntryVersionRow, 'id' | 'version' | 'createdAt'>
+/** R14 P1-6 (MAIN parity): when no version row matches entries.version
+ * (partial D1 batch), protect the newest row instead of pruning all. */
+function resolveProtectedIds(
+  allVersions: { id: string; version: number }[],
+  entryVersion: number,
+  entryId: string
+): Set<string> {
+  const protectedIds = new Set<string>()
+  const currentRow = allVersions.find((v) => v.version === entryVersion)
+  if (currentRow) {
+    protectedIds.add(currentRow.id)
+    return protectedIds
+  }
+  const highest = allVersions.reduce<{ id: string; version: number } | undefined>(
+    (acc, v) => (!acc || v.version > acc.version ? v : acc),
+    undefined
+  )
+  logger.warn('retention_current_version_row_missing', {
+    entryId,
+    entryVersion,
+    highestVersion: highest?.version ?? null,
+    versionRows: allVersions.length,
+    reason: 'no entry_versions row matches entries.version; keeping the newest snapshot (fail closed)',
+  })
+  if (highest) protectedIds.add(highest.id)
+  return protectedIds
+}
+
 
 /**
  * Metadata scan bounds for one entry's retention pass. The scan must see the
@@ -99,21 +129,57 @@ interface RetentionResult {
   deleted: number
   kept: number
   reason: string
+  // R16 P44 (MAIN parity): true when a read/delete failed and the pass
+  // could not tell what it pruned — never relabel outages as benign zeros.
+  inconclusive?: boolean
+}
+
+export const RETENTION_INCONCLUSIVE_REASON = 'Retention inconclusive'
+const RETENTION_DELETE_BATCH_SIZE = 100
+
+function retentionFailureDetail(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function inconclusiveResult(
+  stage: 'entry_lookup' | 'version_metadata' | 'delete',
+  entryId: string,
+  tenantId: string | undefined,
+  err: unknown
+): RetentionResult {
+  const detail = retentionFailureDetail(err)
+  incrementMetric('version_retention_inconclusive_total', { stage })
+  logger.warn('retention_inconclusive', {
+    stage,
+    entryId,
+    tenantScope: tenantId ?? null,
+    error: detail.slice(0, 256),
+    reason: 'retention could not evaluate policies; versions were neither kept nor deleted',
+  })
+  return {
+    deleted: 0,
+    kept: 0,
+    inconclusive: true,
+    reason: `${RETENTION_INCONCLUSIVE_REASON}: ${stage} failed (${detail}); no versions were pruned and none were confirmed retained.`,
+  }
 }
 
 export const retentionService = {
   async enforceRetention(
     db: Database,
     entryId: string,
-    config: Partial<RetentionConfig> = {}
+    config: Partial<RetentionConfig> = {},
+    // R16 P9: tenant scope threads to the entry lookup — unscoped reads pin
+    // 'global' and tenant entries were silently never prunable.
+    tenantId?: string
   ): Promise<RetentionResult> {
     const { maxVersions, maxAgeDays } = { ...DEFAULT_RETENTION_CONFIG, ...config }
 
     let entry: { version: number } | undefined
     try {
-      entry = await entriesRepository.findById(db, entryId)
-    } catch {
-      return { deleted: 0, kept: 0, reason: 'Entry not found' }
+      entry = await entriesRepository.findById(db, entryId, tenantId)
+    } catch (err) {
+      return inconclusiveResult('entry_lookup', entryId, tenantId, err)
     }
     if (!entry) {
       return { deleted: 0, kept: 0, reason: 'Entry not found' }
@@ -122,15 +188,15 @@ export const retentionService = {
     let allVersions: VersionMetadata[]
     try {
       allVersions = await loadVersionMetadataForRetention(db, entryId)
-    } catch {
-      return { deleted: 0, kept: 0, reason: 'No versions to clean up' }
+    } catch (err) {
+      return inconclusiveResult('version_metadata', entryId, tenantId, err)
     }
     if (allVersions.length === 0) {
       return { deleted: 0, kept: 0, reason: 'No versions to clean up' }
     }
 
-    const currentVersion = allVersions.find((v) => v.version === entry.version)
-    const versionsToConsider = allVersions.filter((v) => v.id !== currentVersion?.id)
+    const protectedIds = resolveProtectedIds(allVersions, entry.version, entryId)
+    const versionsToConsider = allVersions.filter((v) => !protectedIds.has(v.id))
 
     const now = new Date()
     const cutoffDate = new Date(now.getTime() - maxAgeDays * 24 * 60 * 60 * 1000)
@@ -151,7 +217,17 @@ export const retentionService = {
     let deleted = 0
     if (versionsToDelete.size > 0) {
       const idsToDelete = Array.from(versionsToDelete)
-      await db.delete(entryVersions).where(inArray(entryVersions.id, idsToDelete))
+      try {
+        // R16 P45: chunk deletes at the D1 bind cap — one unbounded IN list
+        // threw every pass once >100 versions were marked, pruning nothing.
+        for (let i = 0; i < idsToDelete.length; i += RETENTION_DELETE_BATCH_SIZE) {
+          await db
+            .delete(entryVersions)
+            .where(inArray(entryVersions.id, idsToDelete.slice(i, i + RETENTION_DELETE_BATCH_SIZE)))
+        }
+      } catch (err) {
+        return inconclusiveResult('delete', entryId, tenantId, err)
+      }
       deleted = idsToDelete.length
     }
 
@@ -167,11 +243,12 @@ export const retentionService = {
   async previewRetention(
     db: Database,
     entryId: string,
-    config: Partial<RetentionConfig> = {}
+    config: Partial<RetentionConfig> = {},
+    tenantId?: string
   ): Promise<{ toDelete: VersionMetadata[]; toKeep: VersionMetadata[] }> {
     const { maxVersions, maxAgeDays } = { ...DEFAULT_RETENTION_CONFIG, ...config }
 
-    const entry = await entriesRepository.findById(db, entryId)
+    const entry = await entriesRepository.findById(db, entryId, tenantId)
     if (!entry) {
       return { toDelete: [], toKeep: [] }
     }
@@ -183,8 +260,8 @@ export const retentionService = {
       return { toDelete: [], toKeep: [] }
     }
 
-    const currentVersion = allVersions.find((v) => v.version === entry.version)
-    const versionsToConsider = allVersions.filter((v) => v.id !== currentVersion?.id)
+    const protectedIds = resolveProtectedIds(allVersions, entry.version, entryId)
+    const versionsToConsider = allVersions.filter((v) => !protectedIds.has(v.id))
 
     const now = new Date()
     const cutoffDate = new Date(now.getTime() - maxAgeDays * 24 * 60 * 60 * 1000)

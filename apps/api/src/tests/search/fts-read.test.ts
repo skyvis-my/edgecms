@@ -14,6 +14,14 @@ for (const migrated of [true, false]) {
       if (migrated) {
         sqlite.exec(readFileSync(new URL('../../../drizzle/migrations/0036_fts5_virtual_table.sql', import.meta.url), 'utf8'))
       }
+      // R32 P2 (FORK-F5): reads EXISTS-join entries/collections — mirror the
+      // published rows the sync leg indexes so the read can see them.
+      sqlite.exec(`
+        CREATE TABLE entries (id TEXT PRIMARY KEY, "collectionId" TEXT, status TEXT, publish_at TEXT, unpublish_at TEXT);
+        CREATE TABLE collections (id TEXT, "tenantId" TEXT);
+        INSERT INTO collections (id, "tenantId") VALUES ('fruit', 'a'), ('fruit', 'b');
+        INSERT INTO entries (id, "collectionId", status) VALUES ('a', 'fruit', 'published'), ('b', 'fruit', 'published');
+      `)
       expect(await ftsService.search(db, 'orchard', 'a')).toEqual([])
       if (migrated) {
         expect(queries).toHaveLength(1)

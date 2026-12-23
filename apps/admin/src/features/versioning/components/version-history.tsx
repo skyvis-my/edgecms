@@ -1,5 +1,5 @@
 import { Clock, RotateCcw, User } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -8,7 +8,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
-import { useVersions } from '../api'
+import { useVersions, type EntryVersion } from '../api'
 import { RollbackDialog } from './rollback-dialog'
 
 type VersionHistoryProps = {
@@ -36,6 +36,27 @@ export function VersionHistory({
   } | null>(null)
 
   const { data, isLoading, error } = useVersions(entryId, page)
+
+  // Accumulate pages: Load More must EXTEND the list, not replace it
+  // (cross-page diff selection needs earlier pages to stay rendered).
+  const [loadedPages, setLoadedPages] = useState<{ entryId: string; versions: EntryVersion[] }>({
+    entryId,
+    versions: [],
+  })
+  useEffect(() => {
+    if (!data) return
+    setLoadedPages((prev) => {
+      const base = prev.entryId === entryId && page > 1 ? prev.versions : []
+      const seen = new Set(base.map((v) => v.id))
+      const merged = [...base]
+      for (const v of data.versions ?? []) {
+        if (!seen.has(v.id)) merged.push(v)
+      }
+      return { entryId, versions: merged }
+    })
+  }, [data, entryId, page])
+  const versions =
+    loadedPages.entryId === entryId ? loadedPages.versions : (data?.versions ?? [])
 
   const handleCompare = () => {
     if (selectedV1 && selectedV2 && onDiffRequest) {
@@ -104,7 +125,7 @@ export function VersionHistory({
                   >
                     <ScrollArea className='h-[400px]'>
                       <div className='space-y-3'>
-                        {data.data.map((version) => (
+                        {versions.map((version) => (
                           <div
                             key={version.id}
                             className={`p-3 border rounded-md hover:bg-accent transition-colors ${
@@ -175,7 +196,7 @@ export function VersionHistory({
                   </RadioGroup>
                 </div>
 
-                {data.meta.pagination.hasMore && (
+                {data.page * data.perPage < data.total && (
                   <>
                     <Separator />
                     <Button

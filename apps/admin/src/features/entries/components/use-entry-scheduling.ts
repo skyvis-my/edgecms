@@ -18,6 +18,9 @@ type CancelScheduleMutation = ReturnType<typeof useCancelSchedule>
 
 export function useEntryScheduling(args: {
   entry?: Entry
+  // R15 P1-4: version ref maintained by the save hook (ratchets on save);
+  // lifecycle commands pin it AFTER saveIfDirty, never the stale prop.
+  currentVersionRef: { current: number }
   saveIfDirty: () => Promise<boolean>
   publishMutation: PublishMutation
   unpublishMutation: UnpublishMutation
@@ -25,7 +28,7 @@ export function useEntryScheduling(args: {
   scheduleUnpublishMutation: ScheduleUnpublishMutation
   cancelScheduleMutation: CancelScheduleMutation
 }) {
-  const { entry, saveIfDirty } = args
+  const { entry, saveIfDirty, currentVersionRef } = args
   const { publishMutation, unpublishMutation } = args
   const { schedulePublishMutation, scheduleUnpublishMutation, cancelScheduleMutation } = args
 
@@ -55,22 +58,31 @@ export function useEntryScheduling(args: {
     if (!entry) return
     try {
       if (!(await saveIfDirty())) return
-      await publishMutation.mutateAsync(entry.id)
-      toast.success('Entry published successfully')
+      const result = await publishMutation.mutateAsync({ id: entry.id, optimisticVersion: currentVersionRef.current })
+      if (result?.schedulerSyncRequired) {
+        toast.warning('Published, but schedule cancellation is unconfirmed — the entry may still publish on its old schedule.')
+      } else {
+        toast.success('Entry published successfully')
+      }
     } catch {
       toast.error('Failed to publish entry')
     }
-  }, [entry, saveIfDirty, publishMutation])
+  }, [entry, saveIfDirty, currentVersionRef, publishMutation])
 
   const handleUnpublishNow = useCallback(async () => {
     if (!entry) return
     try {
-      await unpublishMutation.mutateAsync(entry.id)
-      toast.success('Entry unpublished (moved to draft)')
+      if (!(await saveIfDirty())) return
+      const result = await unpublishMutation.mutateAsync({ id: entry.id, optimisticVersion: currentVersionRef.current })
+      if (result?.schedulerSyncRequired) {
+        toast.warning('Unpublished, but schedule cancellation is unconfirmed — the entry may still publish.')
+      } else {
+        toast.success('Entry unpublished (moved to draft)')
+      }
     } catch {
       toast.error('Failed to unpublish entry')
     }
-  }, [entry, unpublishMutation])
+  }, [entry, saveIfDirty, currentVersionRef, unpublishMutation])
 
   const handleSchedulePublish = useCallback(async () => {
     if (!entry || !scheduledPublishAt) return
@@ -86,13 +98,14 @@ export function useEntryScheduling(args: {
       await schedulePublishMutation.mutateAsync({
         id: entry.id,
         publishAt: scheduled.isoDate,
+        optimisticVersion: currentVersionRef.current,
       })
       toast.success('Publish scheduled successfully')
       setShowScheduleControls(false)
     } catch {
       toast.error('Failed to schedule publish')
     }
-  }, [entry, scheduledPublishAt, saveIfDirty, schedulePublishMutation])
+  }, [entry, scheduledPublishAt, saveIfDirty, currentVersionRef, schedulePublishMutation])
 
   const handleScheduleUnpublish = useCallback(async () => {
     if (!entry || !scheduledUnpublishAt) return
@@ -104,28 +117,35 @@ export function useEntryScheduling(args: {
     }
 
     try {
+      if (!(await saveIfDirty())) return
       await scheduleUnpublishMutation.mutateAsync({
         id: entry.id,
         unpublishAt: scheduled.isoDate,
+        optimisticVersion: currentVersionRef.current,
       })
       toast.success('Unpublish scheduled successfully')
       setShowScheduleControls(false)
     } catch {
       toast.error('Failed to schedule unpublish')
     }
-  }, [entry, scheduledUnpublishAt, scheduleUnpublishMutation])
+  }, [entry, scheduledUnpublishAt, saveIfDirty, currentVersionRef, scheduleUnpublishMutation])
 
   const handleCancelSchedule = useCallback(async () => {
     if (!entry) return
     try {
-      await cancelScheduleMutation.mutateAsync(entry.id)
+      const result = await cancelScheduleMutation.mutateAsync({ id: entry.id, optimisticVersion: currentVersionRef.current })
       setScheduledPublishAt('')
       setScheduledUnpublishAt('')
-      toast.success('Schedule cancelled')
+      // R15 P1-5: never toast a clean cancel when the DO cancel was lost.
+      if (result?.schedulerSyncRequired) {
+        toast.warning('Schedule cancelled, but cancellation is unconfirmed — the armed transition may still fire.')
+      } else {
+        toast.success('Schedule cancelled')
+      }
     } catch {
       toast.error('Failed to cancel schedule')
     }
-  }, [entry, cancelScheduleMutation])
+  }, [entry, currentVersionRef, cancelScheduleMutation])
 
   return {
     scheduledPublishAt,

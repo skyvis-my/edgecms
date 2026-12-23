@@ -62,7 +62,9 @@ export function ForgotPasswordForm({ className, ...props }: React.HTMLAttributes
     }
 
     const callbackURL =
-      typeof window !== 'undefined' ? `${window.location.origin}/otp` : 'http://localhost/otp'
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/reset-password`
+        : 'http://localhost/reset-password'
     const result = await resetPassword({
       email: data.email,
       redirectTo: callbackURL,

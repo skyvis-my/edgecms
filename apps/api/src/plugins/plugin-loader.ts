@@ -158,16 +158,18 @@ function getTrustedAdminMenu(
 }
 
 function parseSemver(v: string): [number, number, number] | null {
-  const parts = v.trim().replace(/^[\^~>=<]+/, '').split('.').map(Number)
-  if (parts.length < 3 || parts.some(n => Number.isNaN(n))) return null
-  return [parts[0]!, parts[1]!, parts[2]!]
+  const match = v.trim().match(/(\d+)\.(\d+)\.(\d+)/)
+  if (!match) return null
+  return [Number(match[1]), Number(match[2]), Number(match[3])]
 }
 
 function isCompatibleVersion(actualVersion: string, expectedRange: string | undefined): boolean {
   if (!expectedRange || expectedRange === '*' || expectedRange === 'latest') return true
   const actual = parseSemver(actualVersion)
   const expected = parseSemver(expectedRange)
-  if (!actual || !expected) return true
+  // R38 P2: an unparseable concrete range (or version) fails closed —
+  // '1.x', '>=1 <2' style ranges previously admitted any plugin.
+  if (!actual || !expected) return false
   return actual[0] === expected[0]
 }
 

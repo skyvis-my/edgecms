@@ -1,13 +1,55 @@
 import type { CommandContext } from '@/commands/engine'
+import { Type, createSchema, SchemaError } from '@/shared/schemas/typebox'
 import { executeCommand } from '@/commands/engine'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
+import { isEntryVisibleAtRequestTime } from '@/entries/public-visibility'
 import {
   createPreviewReceipt,
   markPreviewReceiptConsumed,
   verifyPreviewReceipt,
 } from '@/ai/preview-receipt.service'
 import { AI_DISABLED_MESSAGE, isTenantAiEnabled } from '@/ai/ai-access'
+import { deriveAiCommandIdempotencyKey } from '@/shared/utils/idempotency-key'
+// R10 P1-13 (MAIN parity): viewer-equivalent callers may use read tools
+// but only for publicly visible rows; contexts without actorRole are
+// internal/trusted and stay ungated (the engine re-checks authoritatively).
+function mcpRoleCanMutate(role: string): boolean {
+  return (
+    role === 'editor' ||
+    role === 'admin' ||
+    role === 'owner' ||
+    role === 'super_admin' ||
+    role === 'superadmin'
+  )
+}
+
+/**
+ * Tools that stage or execute mutations. Callers whose resolved role
+ * cannot mutate (e.g. viewers) are denied these tools at the MCP layer
+ * (read-only tools stay available); the engine remains the backstop.
+ */
+const MCP_MUTATION_TOOLS = new Set(['edgecms_preview_command', 'edgecms_execute_command'])
+
+function mcpMutationAllowed(ctx: CommandContext): boolean {
+  // R32 P2 (AUTH-A02): verified-email SA grant — forks threaded the flag
+  // into ctx but the gate never evaluated it.
+  if (ctx.actorSuperAdminByEmail === true) return true
+  if (ctx.actorRole === undefined || mcpRoleCanMutate(ctx.actorRole)) return true
+  return !!(
+    ctx.tenantScope &&
+    ctx.actorTenantId === ctx.tenantScope &&
+    ctx.actorTenantRole &&
+    (ctx.actorTenantRole === 'owner' ||
+      ctx.actorTenantRole === 'admin' ||
+      ctx.actorTenantRole === 'editor')
+  )
+}
+
+function mcpViewerRestricted(ctx: CommandContext): boolean {
+  return ctx.actorRole !== undefined && !mcpMutationAllowed(ctx)
+}
+
 import { ragService } from '@/ai/rag.service'
 import type { CommandEnvelope, CommandResult, CommandType } from '@edgecms/schemas/commands'
 
@@ -46,7 +88,6 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
       },
     },
   },
@@ -58,7 +99,6 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       required: ['collectionSlug'],
       properties: {
         collectionSlug: { type: 'string', description: 'The unique slug of the collection' },
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
       },
     },
   },
@@ -73,7 +113,6 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         page: { type: 'number', description: 'Page number (default 1)' },
         perPage: { type: 'number', description: 'Items per page (default 20, max 100)' },
         status: { type: 'string', enum: ['draft', 'published', 'scheduled', 'archived'] },
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
       },
     },
   },
@@ -85,7 +124,6 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       required: ['entryId'],
       properties: {
         entryId: { type: 'string', description: 'The ID of the entry' },
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
       },
     },
   },
@@ -156,7 +194,6 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         query: { type: 'string', description: 'The natural language search query' },
         collectionSlug: { type: 'string', description: 'Optional collection slug filter' },
         limit: { type: 'number', description: 'Maximum number of results to return (default 5, max 20)' },
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
       },
     },
   },
@@ -215,7 +252,17 @@ async function toolGetSchema(
   if (!collection) {
     return errorToolResult(`Collection '${collectionSlug}' not found`)
   }
-  return jsonToolResult(collection)
+  // Allowlist projection like toolListCollections: never serialize the raw
+  // row (tenant scope, timestamps, future internal columns). MAIN parity.
+  return jsonToolResult({
+    id: collection.id,
+    name: collection.name,
+    slug: collection.slug,
+    singleton: collection.singleton,
+    defaultLocale: collection.defaultLocale,
+    supportedLocales: collection.supportedLocales,
+    fields: collection.fields,
+  })
 }
 
 async function toolListEntries(
@@ -232,13 +279,19 @@ async function toolListEntries(
   const perPage = Math.min(100, Math.max(1, Number(args.perPage) || 20))
   const status = args.status as string | undefined
 
-  const entriesResult = await entriesRepository.findAll(ctx.db, {
-    collectionId: collection.id,
-    tenantId,
-    page,
-    perPage,
-    status,
-  })
+  const entriesResult = mcpViewerRestricted(ctx)
+    ? await entriesRepository.findVisibleByCollection(ctx.db, {
+        collectionId: collection.id,
+        page,
+        perPage,
+      })
+    : await entriesRepository.findAll(ctx.db, {
+        collectionId: collection.id,
+        tenantId,
+        page,
+        perPage,
+        status,
+      })
   return jsonToolResult(entriesResult)
 }
 
@@ -249,19 +302,54 @@ async function toolGetEntry(
   const entryId = args.entryId as string
   const tenantId = tenantIdFor(ctx, args)
   const entry = await entriesRepository.findById(ctx.db, entryId, tenantId)
-  if (!entry) {
+  if (!entry || (mcpViewerRestricted(ctx) && !isEntryVisibleAtRequestTime(entry))) {
     return errorToolResult(`Entry '${entryId}' not found`)
   }
   return jsonToolResult(entry)
 }
 
+/**
+ * R16 P26 (MAIN parity): Command types accepted by edgecms_preview_command.
+ * 'transaction' is deliberately excluded — multi-command transactions are
+ * only built by the server from a verified multi-command receipt, never
+ * from raw MCP args. Malformed payloads are rejected at this boundary.
+ */
+const MCP_PREVIEW_COMMAND_TYPES = [
+  'createEntry',
+  'updateEntry',
+  'deleteEntry',
+  'bulkUpdate',
+  'updateSingleton',
+  'linkRelation',
+  'unlinkRelation',
+  'publishNow',
+  'unpublishNow',
+  'schedulePublish',
+  'scheduleUnpublish',
+  'cancelSchedule',
+] as const
+
+const MCP_PREVIEW_ARGS_SCHEMA = createSchema(
+  Type.Object({
+    type: Type.Union(MCP_PREVIEW_COMMAND_TYPES.map((commandType) => Type.Literal(commandType))),
+    payload: Type.Record(Type.String(), Type.Unknown()),
+    optimisticVersion: Type.Optional(Type.Integer({ minimum: 1 })),
+  })
+)
+
 async function toolPreviewCommand(
   ctx: CommandContext,
   args: Record<string, unknown>
 ): Promise<McpToolCallResult> {
-  const type = args.type as CommandType
-  const payload = (args.payload as Record<string, unknown>) || {}
-  const optimisticVersion = args.optimisticVersion as number | undefined
+  const parsedArgs = MCP_PREVIEW_ARGS_SCHEMA(args)
+  if (parsedArgs instanceof SchemaError) {
+    return errorToolResult(
+      `Invalid arguments for edgecms_preview_command: ${parsedArgs.toString()}`
+    )
+  }
+  const type = parsedArgs.type as CommandType
+  const payload = parsedArgs.payload
+  const optimisticVersion = parsedArgs.optimisticVersion
 
   const envelope: CommandEnvelope = {
     type,
@@ -276,6 +364,13 @@ async function toolPreviewCommand(
   }
 
   const result = await executeCommand(ctx, envelope)
+
+  // R10 P3-14: never mint a receipt for a failed preview.
+  if (result.status !== 'dry_run') {
+    return errorToolResult(
+      `Dry-run preview failed (${result.status}): ${result.error?.message ?? 'command engine rejected the preview'}`
+    )
+  }
 
   const receipt = await createPreviewReceipt({
     commands: [envelope],
@@ -296,15 +391,41 @@ async function toolPreviewCommand(
   })
 }
 
+function reownSubsPayload<P>(payload: P, actor: CommandEnvelope['actor']): P {
+  const commands = (payload as { commands?: unknown } | undefined)?.commands
+  if (!Array.isArray(commands)) return payload
+  return {
+    ...(payload as Record<string, unknown>),
+    commands: (commands as CommandEnvelope[]).map((sub) => ({
+      ...sub,
+      actor,
+      dryRun: false,
+    })),
+  } as P
+}
+
 async function executeStagedCommand(
   ctx: CommandContext,
   stagedCommand: CommandEnvelope,
-  previewReceiptId: string
+  previewReceiptId: string,
+  // R5 P2 (MAIN R7-F1 parity): position-keyed ledger slot for this receipt, so
+  // a replay after a lost consumption write cannot re-apply the mutation.
+  executionKey: string
 ): Promise<CommandResult> {
   const executionEnvelope: CommandEnvelope = {
     ...stagedCommand,
+    // R25 A02: re-own the staged actor to the MCP caller (receipt binds
+    // this userId at verify time) — staged authority must not pass RBAC.
+    actor: { userId: ctx.actor.userId, source: 'ai' },
+    // R27 P2: a single staged leg may itself be a transaction — re-own
+    // its sub-actors too, not just the top envelope.
+    payload: reownSubsPayload(stagedCommand.payload, {
+      userId: ctx.actor.userId,
+      source: 'ai',
+    }),
     dryRun: false,
     previewReceipt: previewReceiptId,
+    idempotencyKey: executionKey,
     timestamp: new Date().toISOString(),
   }
   return executeCommand(ctx, executionEnvelope)
@@ -313,19 +434,27 @@ async function executeStagedCommand(
 async function executeStagedTransaction(
   ctx: CommandContext,
   commands: CommandEnvelope[],
-  previewReceiptId: string
+  previewReceiptId: string,
+  executionKey: string
 ): Promise<CommandResult> {
   const txEnvelope: CommandEnvelope = {
     type: 'transaction',
     payload: {
       commands: commands.map((cmd) => ({
         ...cmd,
+        // R25 A02: re-own sub actors too (parity with the tx actor).
+        actor: { userId: ctx.actor.userId, source: 'ai' },
+        payload: reownSubsPayload(cmd.payload, {
+          userId: ctx.actor.userId,
+          source: 'ai',
+        }),
         dryRun: false,
         previewReceipt: undefined,
       })),
     },
     dryRun: false,
     previewReceipt: previewReceiptId,
+    idempotencyKey: executionKey,
     actor: {
       userId: ctx.actor.userId,
       source: 'ai',
@@ -392,15 +521,19 @@ async function toolExecuteCommand(
   }
 
   const { previewReceiptId, commands } = staged
+  // One slot per staged POSITION of the verified receipt (MAIN R7-F1).
+  const executionKeys = await Promise.all(
+    commands.map((_, index) => deriveAiCommandIdempotencyKey(previewReceiptId, index))
+  )
   const results: CommandResult[] = []
   if (commands.length === 1) {
-    const result = await executeStagedCommand(ctx, commands[0]!, previewReceiptId)
+    const result = await executeStagedCommand(ctx, commands[0]!, previewReceiptId, executionKeys[0]!)
     results.push(result)
     if (result.status === 'failed') {
       return failedCommandResult(result, results)
     }
   } else {
-    const txResult = await executeStagedTransaction(ctx, commands, previewReceiptId)
+    const txResult = await executeStagedTransaction(ctx, commands, previewReceiptId, executionKeys[0]!)
     if (txResult.status === 'failed') {
       return failedCommandResult(txResult, [txResult])
     }
@@ -452,6 +585,14 @@ async function handleMcpToolCall(
   name: string,
   args: Record<string, unknown> = {}
 ): Promise<McpToolCallResult> {
+  // R19 P2-32 (MAIN parity): mutation tools require an allowlisted
+  // role at the MCP layer too — preview/dry-run receipt minting must
+  // not ride a viewer past the engine's execute-time denial.
+  if (MCP_MUTATION_TOOLS.has(name) && mcpViewerRestricted(ctx)) {
+    return errorToolResult(
+      `Forbidden: tool '${name}' requires an editor or admin role; the current role is '${ctx.actorRole}'.`
+    )
+  }
   const requestedTenant = typeof args.tenantId === 'string' ? args.tenantId : undefined
   if (requestedTenant && requestedTenant !== ctx.tenantScope) {
     // Tenant-scoped endpoints never allow overrides. On the global mount only a
@@ -465,7 +606,7 @@ async function handleMcpToolCall(
     }
   }
   const effectiveTenant = ctx.tenantScope ?? requestedTenant
-  if (!(await isTenantAiEnabled({ db: ctx.db, workerEnv: ctx.env, tenantId: effectiveTenant }))) {
+  if (name !== 'edgecms_search_rag' && !(await isTenantAiEnabled({ db: ctx.db, workerEnv: ctx.env, tenantId: effectiveTenant }))) {
     return errorToolResult(`Error: ${AI_DISABLED_MESSAGE}`)
   }
 
@@ -550,11 +691,25 @@ export async function processMcpMessage(
     }
 
     case 'tools/list': {
+      // R31 P2 (AI-F1): mirror the tools/call AI gate — AI off lists only
+      // the D1-fallback search tool.
+      const aiEnabled = await isTenantAiEnabled({
+        db: ctx.db,
+        workerEnv: ctx.env,
+        tenantId: ctx.tenantScope,
+      })
+      const visible = mcpMutationAllowed(ctx)
+        ? MCP_TOOLS
+        : MCP_TOOLS.filter((toolDef) => !MCP_MUTATION_TOOLS.has(toolDef.name))
       return {
         jsonrpc: '2.0',
         id,
         result: {
-          tools: MCP_TOOLS,
+          // R32 P2 (AI-02): global mount (no tenantScope) lists search-only —
+          // the call leg resolves args.tenantId and may deny AI-disabled tenants.
+          tools: aiEnabled && ctx.tenantScope
+            ? visible
+            : visible.filter((toolDef) => toolDef.name === 'edgecms_search_rag'),
         },
       }
     }

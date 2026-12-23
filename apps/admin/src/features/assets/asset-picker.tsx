@@ -38,6 +38,63 @@ type AssetPickerProps = {
   onChange: (value: AssetSelection | AssetSelection[] | null) => void
   disabled?: boolean
   smartKeywords?: string[]
+  // R42 PE-184: media field constraints (accept tokens + size cap),
+  // enforced server-side on save; the picker filters to matches.
+  accept?: string
+  maxSizeBytes?: number
+}
+
+
+/**
+ * R42 PE-184: media-field constraint helpers. Token/size semantics
+ * mirror the server validator (mediaMimeAccepted in entries.service):
+ * `.ext` matches filename suffix, `type/*` matches MIME prefix, other
+ * tokens match MIME exactly; the size cap is inclusive.
+ */
+export function parseAcceptTokens(accept?: string): string[] {
+  if (!accept) return []
+  return accept
+    .split(',')
+    .map((token) => token.trim().toLowerCase())
+    .filter(Boolean)
+}
+
+export function assetMatchesFieldConstraints(
+  asset: { mimeType?: string; filename?: string; size?: number },
+  acceptTokens: string[],
+  maxSizeBytes: number | null
+): boolean {
+  if (maxSizeBytes !== null && typeof asset.size === 'number' && asset.size > maxSizeBytes) {
+    return false
+  }
+  if (acceptTokens.length === 0) return true
+  const mime = (asset.mimeType ?? '').toLowerCase()
+  const filename = (asset.filename ?? '').toLowerCase()
+  return acceptTokens.some((token) => {
+    if (token.startsWith('.')) return filename.endsWith(token)
+    if (token.endsWith('/*')) return mime.startsWith(token.slice(0, -1))
+    return mime === token
+  })
+}
+
+export function formatMediaConstraintsHint(accept?: string, maxSizeBytes?: number): string | null {
+  const tokens = parseAcceptTokens(accept)
+  const parts: string[] = []
+  if (tokens.length > 0) parts.push(`Accepted types: ${tokens.join(', ')}`)
+  if (typeof maxSizeBytes === 'number' && maxSizeBytes > 0) {
+    parts.push(`Max size: ${formatByteSize(maxSizeBytes)}`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : null
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${trimFixed(bytes / (1024 * 1024))} MB`
+  if (bytes >= 1024) return `${trimFixed(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
+function trimFixed(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1)
 }
 
 function resolveVariant(asset: Asset, variant?: string): string | undefined {
@@ -794,6 +851,7 @@ type AssetBrowserPanelProps = {
   hasAssetsError: boolean
   showSemanticFallback: boolean
   cards: Asset[]
+  emptyMessage?: string
   selectedAssetIds: Set<string>
   tenantSlug: string | null
   onQueryChange: Dispatch<SetStateAction<string>>
@@ -818,6 +876,7 @@ function AssetBrowserPanel({
   hasAssetsError,
   showSemanticFallback,
   cards,
+  emptyMessage,
   selectedAssetIds,
   tenantSlug,
   onQueryChange,
@@ -873,7 +932,7 @@ function AssetBrowserPanel({
             <div className='grid grid-cols-2 gap-3 p-3 md:grid-cols-3 xl:grid-cols-4'>
               {cards.length === 0 && (
                 <p className='col-span-full px-2 py-3 text-sm text-muted-foreground'>
-                  No assets matched this query.
+                  {emptyMessage ?? 'No assets matched this query.'}
                 </p>
               )}
               {cards.map((asset) => (
@@ -895,7 +954,7 @@ function AssetBrowserPanel({
   )
 }
 
-export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetPickerProps) {
+export function AssetPicker({ value, onChange, disabled, smartKeywords, accept, maxSizeBytes }: AssetPickerProps) {
   const assetsQuery = useAssets()
   const tenantSlug = useActiveTenantSlug()
   const [query, setQuery] = useState('')
@@ -917,6 +976,13 @@ export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetP
   }, [normalizedSelection.length])
 
   const assets = assetsQuery.data ?? []
+  // R42 PE-184: field accept/maxSizeBytes constraints filter the
+  // selectable list so authors don't pick assets the save will reject.
+  // The current selection is never filtered out of the preview.
+  const acceptTokens = useMemo(() => parseAcceptTokens(accept), [accept])
+  const normalizedMaxSizeBytes =
+    typeof maxSizeBytes === 'number' && maxSizeBytes > 0 ? maxSizeBytes : null
+  const constraintsActive = acceptTokens.length > 0 || normalizedMaxSizeBytes !== null
   const selectedAssetIds = new Set(normalizedSelection.map((item) => item.assetId))
 
   const selectedAssets = useMemo(
@@ -952,9 +1018,17 @@ export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetP
     [semanticSearchEnabled, queryConstrainedSemanticAssets, filteredAssets]
   )
 
+  const constrainedDisplayedAssets = useMemo(
+    () =>
+      displayedAssets.filter((asset) =>
+        assetMatchesFieldConstraints(asset, acceptTokens, normalizedMaxSizeBytes)
+      ),
+    [displayedAssets, acceptTokens, normalizedMaxSizeBytes]
+  )
+
   const sortedDisplayedAssets = useMemo(
-    () => sortAssets(displayedAssets, sortBy, sortDirection),
-    [displayedAssets, sortBy, sortDirection]
+    () => sortAssets(constrainedDisplayedAssets, sortBy, sortDirection),
+    [constrainedDisplayedAssets, sortBy, sortDirection]
   )
 
   const activeAsset = selectedAssets[activeIndex]?.asset ?? null
@@ -968,7 +1042,13 @@ export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetP
       return
     }
 
-    const canonicalSelection = selectedAssets.map((item) => item.selection)
+    // R43 PE-203: selections outside the loaded list (server caps at 100)
+    // are not drift — preserve them verbatim instead of emitting a
+    // shrunken canonical selection that drops the value on next save.
+    const foundSelectionById = new Map(selectedAssets.map((item) => [item.selection.assetId, item.selection]))
+    const canonicalSelection = normalizedSelection.map(
+      (selection) => foundSelectionById.get(selection.assetId) ?? selection
+    )
     if (hasSelectionDrift(canonicalSelection, normalizedSelection)) {
       emit(canonicalSelection)
     }
@@ -1064,6 +1144,11 @@ export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetP
               semanticSearchEnabled && Boolean(semanticQuery.error) && query.trim().length > 1
             }
             cards={sortedDisplayedAssets}
+            emptyMessage={
+              constraintsActive && displayedAssets.length > 0
+                ? "No assets match this field's accepted types or size limit."
+                : undefined
+            }
             selectedAssetIds={selectedAssetIds}
             tenantSlug={tenantSlug}
             onQueryChange={setQuery}

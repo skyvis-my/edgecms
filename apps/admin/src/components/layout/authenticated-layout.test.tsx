@@ -3,6 +3,7 @@ import { AuthenticatedLayout } from './authenticated-layout'
 
 vi.mock('@tanstack/react-router', () => {
   return {
+    useLocation: () => ({ pathname: '/' }),
     Outlet: () => <div data-testid='outlet'>Outlet Content</div>,
   }
 })

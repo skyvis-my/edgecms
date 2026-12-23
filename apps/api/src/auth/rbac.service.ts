@@ -8,6 +8,10 @@ import {
 } from './builtin-roles'
 import type { NewPermission } from './rbac.repository'
 import { rbacRepository } from './rbac.repository'
+import {
+  isTenantAssignableDbAction,
+  isTenantAssignableDbSubject,
+} from './authorization'
 
 interface CreateRoleInput {
   name: string
@@ -147,6 +151,31 @@ async function seedRole(
   await seedRolePermissions(db, role.id, roleName, now)
 }
 
+/** R11 P1-11 (MAIN parity): refuse permission tuples the gate reserves
+ * for role identity (or cannot consume) at write time. */
+function findUnassignablePermission(
+  perms: Array<{ subject: string; action: string }> | undefined
+): string | null {
+  for (const perm of perms ?? []) {
+    if ('conditions' in (perm as Record<string, unknown>)) {
+      return "Permission 'conditions' are not supported: the authorization gate cannot evaluate them. Remove the field."
+    }
+    if (typeof perm.subject !== 'string' || perm.subject.length === 0) {
+      return 'Permission subject is required'
+    }
+    if (!isTenantAssignableDbSubject(perm.subject)) {
+      return `Permission subject '${perm.subject}' is not usable by the authorization gate`
+    }
+    if (typeof perm.action !== 'string' || perm.action.length === 0) {
+      return `Permission action is required for subject '${perm.subject}'`
+    }
+    if (!isTenantAssignableDbAction(perm.action)) {
+      return `Permission action '${perm.action}' is not usable by the authorization gate`
+    }
+  }
+  return null
+}
+
 export const rbacService = {
   async seedBuiltInRoles(db: Database, tenantId: string): Promise<void> {
     if (await batchSeedBuiltInRoles(db, tenantId) === 'done') return
@@ -250,6 +279,11 @@ export const rbacService = {
     tenantId: string,
     input: CreateRoleInput
   ): Promise<ServiceResult<RoleRow>> {
+    const unassignable = findUnassignablePermission(input.permissions)
+    if (unassignable) {
+      return { success: false, error: { code: 'VALIDATION_ERROR', message: unassignable } }
+    }
+
     const existing = await rbacRepository.findRoleByTenantAndName(db, tenantId, input.name)
     if (existing) {
       return {
@@ -342,6 +376,18 @@ export const rbacService = {
       }
     }
 
+    // R15 P2-30: refuse while members still carry this role name.
+    const assignmentCount = await rbacRepository.countRoleAssignments(db, tenantId, role.name)
+    if (assignmentCount > 0) {
+      return {
+        success: false,
+        error: {
+          code: 'CONFLICT',
+          message: `Role '${role.name}' is assigned to ${assignmentCount} member(s); reassign them before deleting`,
+        },
+      }
+    }
+
     const deleted = await rbacRepository.deleteRole(db, tenantId, roleId)
     if (!deleted) {
       return {
@@ -378,6 +424,21 @@ export const rbacService = {
       }
     }
 
+    // R11 P2-106 (MAIN parity): renaming onto an existing tenant role name
+    // is a CONFLICT, not an uncaught UNIQUE 500.
+    if (updates.name && updates.name !== existing.name) {
+      const clash = await rbacRepository.findRoleByTenantAndName(db, tenantId, updates.name)
+      if (clash && clash.id !== roleId) {
+        return {
+          success: false,
+          error: {
+            code: 'CONFLICT',
+            message: `Role '${updates.name}' already exists for tenant`,
+          },
+        }
+      }
+    }
+
     const updated = await rbacRepository.updateRole(db, tenantId, roleId, {
       ...(updates.name && { name: updates.name }),
       ...(updates.description !== undefined && { description: updates.description }),
@@ -389,6 +450,12 @@ export const rbacService = {
         success: false,
         error: { code: 'NOT_FOUND', message: `Role '${roleId}' not found` },
       }
+    }
+
+    // R15 P2-30: sweep name-based assignments onto the new name so
+    // members keep their role across the rename.
+    if (updated.name !== existing.name) {
+      await rbacRepository.renameRoleAssignments(db, tenantId, existing.name, updated.name)
     }
 
     return { success: true, data: updated }

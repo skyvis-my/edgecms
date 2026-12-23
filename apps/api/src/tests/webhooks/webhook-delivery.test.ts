@@ -155,8 +155,10 @@ describe('webhook delivery service', () => {
     it('returns delay within expected bounds and adds jitter', () => {
       for (let attempt = 1; attempt <= 5; attempt++) {
         const delay = calculateJitteredBackoffDelay(attempt, 10, 300)
+        // Uniform jitter within [baseSeconds/2, cap]; cap is
+        // 10 * 3^(attempt-1) bounded by the explicit maxSeconds arg.
         const minBound = 5 // baseSeconds / 2
-        const maxBound = Math.min(300, 10 * 2 ** (attempt - 1))
+        const maxBound = Math.min(300, 10 * 3 ** (attempt - 1))
         expect(delay).toBeGreaterThanOrEqual(minBound)
         expect(delay).toBeLessThanOrEqual(maxBound)
       }

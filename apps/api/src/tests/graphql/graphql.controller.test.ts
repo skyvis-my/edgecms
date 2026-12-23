@@ -32,6 +32,21 @@ vi.mock('cloudflare:workers', () => ({
   },
 }))
 
+
+// R16 P5: privileged claims are fresh-verified — fixture user really is
+// an admin in D1 and an editor member of the tenant.
+vi.mock('@/users/users.repository', () => ({
+  usersRepository: {
+    findRoleById: vi.fn(async () => 'admin'),
+  },
+}))
+
+const tenantContextModule = await import(`@/tenants/tenant-context?bypass=${Date.now()}`)
+vi.mock('@/tenants/tenant-context', () => ({
+  ...tenantContextModule,
+  resolveRequestMembershipRole: vi.fn(async () => 'editor'),
+}))
+
 const { graphqlController } = await import(
   `../../graphql/graphql.controller`
 )
@@ -84,7 +99,12 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
 
   it('renders GraphiQL HTML for authenticated tenant-scoped GET endpoint', async () => {
     const { createAccessToken } = (await import('../../auth/jwt')) as any
-    const token = await createAccessToken({ sub: 'u-1', role: 'admin' }, TEST_JWT_SECRET)
+    // R15 P1-1: tenant-scoped playground requires a tenant-bound editor
+    // token (or membership); a bare global role claim no longer qualifies.
+    const token = await createAccessToken(
+      { sub: 'u-1', role: 'admin', tid: 'tenant-acme', trl: 'editor' },
+      TEST_JWT_SECRET
+    )
     const response = await app.handle(
       new Request('http://localhost/api/tenants/acme/api/graphql', {
         headers: { accept: 'text/html', authorization: `Bearer ${token}` },

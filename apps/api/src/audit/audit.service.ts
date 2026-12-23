@@ -187,11 +187,53 @@ export const auditService = {
       metadata: redactAuditMetadata(row.metadata ?? {}) as Record<string, unknown>,
     }))
     const head = await auditRepository.findHead(db, scope)
+    const nextCursor = rows.length === pageSize ? rows[rows.length - 1]!.seq : null
+    const firstSeq = rows[0]?.seq ?? null
+    const lastSeq = rows.length > 0 ? rows[rows.length - 1]!.seq : null
+    // PE-288 (SAAS parity): per-page completeness so an exporter can prove
+    // the page is contiguous and reaches the head.
+    let contiguous = true
+    for (let i = 1; i < rows.length; i += 1) {
+      if (rows[i]!.seq !== rows[i - 1]!.seq + 1) {
+        contiguous = false
+        break
+      }
+    }
     return {
       scope,
       events,
-      nextCursor: rows.length === pageSize ? rows[rows.length - 1]!.seq : null,
+      nextCursor,
       head,
+      completeness: {
+        pageEventCount: rows.length,
+        afterSeq: Math.max(0, afterSeq),
+        firstSeq,
+        lastSeq,
+        contiguous,
+        reachesHead: nextCursor == null && (head == null || lastSeq === head.seq),
+      },
+    }
+  },
+
+  // PE-288 (SAAS parity): whole-scope completeness proof.
+  async exportCompleteness(db: Database, scope: string) {
+    const [eventCount, head, verification] = await Promise.all([
+      auditRepository.countByScope(db, scope),
+      auditRepository.findHead(db, scope),
+      this.verify(db, scope),
+    ])
+    const countMatchesVerification = eventCount === verification.checked
+    const headMatches =
+      (head == null && verification.headSeq == null) ||
+      (head != null &&
+        verification.headSeq === head.seq &&
+        verification.headHash === head.hash)
+    return {
+      scope,
+      eventCount,
+      head,
+      verification,
+      exportComplete: verification.valid && countMatchesVerification && headMatches,
     }
   },
 

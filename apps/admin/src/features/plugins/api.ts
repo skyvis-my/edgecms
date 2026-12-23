@@ -48,7 +48,7 @@ export function useTogglePlugin() {
   return useMutation({
     mutationFn: async ({ pluginName, enabled }: { pluginName: string; enabled: boolean }) => {
       return edenPatch<{ pluginName: string; enabled: boolean }>(
-        `/admin/plugins/${pluginName}`,
+        `/admin/plugins/${encodeURIComponent(pluginName)}`,
         { enabled }
       )
     },

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import { logger } from '@/lib/logger'
+import { ApiClientError } from '@/lib/api-error'
 import type { useUpdateEntry } from '../api/entries-api'
 import type { EntryFormValues } from './entry-form-schema'
 
@@ -9,6 +10,7 @@ const AUTOSAVE_INTERVAL_MS = 30_000
 
 type AutosaveState = {
   entryId?: string
+  entryStatus?: string
   isDirty: boolean
   isSubmitting: boolean
   isAutosaving: boolean
@@ -17,6 +19,7 @@ type AutosaveState = {
   updateMutation: UpdateMutation
   getValues: () => EntryFormValues
   resetValues: (values: EntryFormValues) => void
+  setHasConflict?: (value: boolean) => void
   setIsAutosaving: (value: boolean) => void
   setLastAutosavedAt: (value: Date) => void
 }
@@ -27,7 +30,10 @@ function canAutosave(state: AutosaveState): boolean {
     !state.isSubmitting &&
     !state.isAutosaving &&
     !state.hasConflict &&
-    Boolean(state.entryId)
+    Boolean(state.entryId) &&
+    // R38 P2: draft-only autosave (SAAS parity) — never mutate a live
+    // published/scheduled row without an explicit save.
+    state.entryStatus === 'draft'
   )
 }
 
@@ -50,8 +56,23 @@ async function saveDraftSnapshot(state: AutosaveState): Promise<void> {
       state.currentVersionRef.current = updated.version
     }
     state.setLastAutosavedAt(new Date())
-    state.resetValues(values)
+    // R9 P1-22 (SAAS acknowledge parity): server-side recompute of the
+    // snapshot the server saved (slug/data), then adopt latest form values
+    // so keystrokes typed during the request are never discarded.
+    const savedValues = { ...values, slug: updated?.slug ?? values.slug, data: updated?.data ?? values.data }
+    const latest = state.getValues()
+    state.resetValues(savedValues)
+    if (JSON.stringify(latest) !== JSON.stringify(values)) {
+      state.resetValues(latest)
+    }
   } catch (err) {
+    // R8 P2: latch the conflict on 409 so the interval stops hammering a
+    // stale optimisticVersion every 30s (the version guard only trips on
+    // a refetch advancing entryVersion, which a failed autosave never
+    // triggers). The form's conflict UI owns resolution.
+    if (err instanceof ApiClientError && err.status === 409) {
+      state.setHasConflict?.(true)
+    }
     logger.warn('Draft background autosave failed:', err)
   } finally {
     state.setIsAutosaving(false)
@@ -61,15 +82,17 @@ async function saveDraftSnapshot(state: AutosaveState): Promise<void> {
 export function useEntryDraftAutosave(args: {
   enabled: boolean
   entryId?: string
+  entryStatus?: string
   isDirty: boolean
   isSubmitting: boolean
   hasConflict: boolean
+  setHasConflict?: (value: boolean) => void
   currentVersionRef: RefObject<number>
   updateMutation: UpdateMutation
   getValues: () => EntryFormValues
   resetValues: (values: EntryFormValues) => void
 }) {
-  const { enabled, entryId, isDirty, isSubmitting, hasConflict } = args
+  const { enabled, entryId, entryStatus, isDirty, isSubmitting, hasConflict, setHasConflict } = args
   const { currentVersionRef, updateMutation, getValues, resetValues } = args
 
   const [lastAutosavedAt, setLastAutosavedAt] = useState<Date | null>(null)
@@ -77,6 +100,7 @@ export function useEntryDraftAutosave(args: {
 
   const readState = (): AutosaveState => ({
     entryId,
+    entryStatus,
     isDirty,
     isSubmitting,
     isAutosaving,
@@ -85,6 +109,7 @@ export function useEntryDraftAutosave(args: {
     updateMutation,
     getValues,
     resetValues,
+    setHasConflict,
     setIsAutosaving,
     setLastAutosavedAt,
   })

@@ -5,13 +5,20 @@ import {
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import { edenGet } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 import { entriesKeys } from './entries-api'
 
+/**
+ * Query key factory for relations (tenant-scoped).
+ * `all` is a getter so the active tenant is read at call time, not module load.
+ */
 export const relationsKeys = {
-  all: ['relations'] as const,
-  byEntry: (entryId: string) => [...relationsKeys.all, entryId] as const,
+  get all() {
+    return currentTenantQueryKey('relations')
+  },
+  byEntry: (entryId: string) => [...relationsKeys.all, entryId],
   byEntryAndField: (entryId: string, fieldName: string) =>
-    [...relationsKeys.all, entryId, fieldName] as const,
+    [...relationsKeys.all, entryId, fieldName],
 }
 
 export type RelationType = 'one-to-one' | 'one-to-many' | 'many-to-many'
@@ -54,7 +61,7 @@ export function useEntryRelations(entryId: string, fieldName?: string) {
       const queryParams = new URLSearchParams()
       if (fieldName) queryParams.set('fieldName', fieldName)
 
-      return edenGet<Relation[]>(`/admin/relations/${entryId}?${queryParams.toString()}`, { signal })
+      return edenGet<Relation[]>(`/admin/relations/${encodeURIComponent(entryId)}?${queryParams.toString()}`, { signal })
     },
     enabled: !!entryId,
   })
@@ -77,7 +84,11 @@ export function useLinkRelation() {
       })
 
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Relation
+      // R8 P2: offline-queued results carry no data payload; fall back to
+      // the input identity so onSuccess invalidation targets the source
+      // entry instead of crashing on undefined.sourceEntryId.
+      return (result.data as Relation | undefined) ??
+        ({ sourceEntryId: input.sourceEntryId } as Relation)
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: relationsKeys.byEntry(data.sourceEntryId) })

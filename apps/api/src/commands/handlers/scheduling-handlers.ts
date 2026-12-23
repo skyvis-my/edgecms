@@ -64,6 +64,9 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload, optimi
     }
   }
 
+  // R39 P2 (timestamp normalization, MAIN parity): canonical ISO-Z form
+  // flows to the intent row, the entry row, and the DO arm alike.
+  const normalizedPublishAt = new Date(publishAt).toISOString()
   const loaded = await loadEntrySnapshot(ctx, entryId)
   if (!loaded.success) {
     return loaded
@@ -87,7 +90,7 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload, optimi
   const intentRecorded = await scheduleIntentsRepository.upsertIntent(ctx.db, {
     entryId,
     transitionType: 'publish',
-    scheduledAt: publishAt,
+    scheduledAt: normalizedPublishAt,
     tenantScope: ctx.tenantScope,
     status: 'pending',
   })
@@ -101,7 +104,7 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload, optimi
     }
   }
 
-  const updated = await updateEntry(ctx, entryId, { status: 'scheduled', publishAt }, optimisticVersion)
+  const updated = await updateEntry(ctx, entryId, { status: 'scheduled', publishAt: normalizedPublishAt }, optimisticVersion)
   if (!updated.success) {
     return updated
   }
@@ -109,7 +112,7 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload, optimi
     await scheduleOrAwaitSchedulerNotify(
       ctx,
       (async () => {
-        await notifySchedule(ctx.env as unknown as Env, entryId, 'publish', publishAt, {
+        await notifySchedule(ctx.env as unknown as Env, entryId, 'publish', normalizedPublishAt, {
           collectionSlug: collection?.slug,
           locales: collection?.supportedLocales,
           tenantScope: ctx.tenantScope,
@@ -129,7 +132,7 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload, optimi
         entityType: 'entry',
         entityId: entryId,
         action: 'schedulePublish',
-        changes: { status: 'scheduled', publishAt },
+        changes: updated.data as unknown as Record<string, unknown>, // R7 P1: full row — partial changes are dropped by sync pull
       },
     ],
   }
@@ -152,6 +155,9 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload, opti
     }
   }
 
+  // R39 P2 (timestamp normalization, MAIN parity): canonical ISO-Z form
+  // flows to the intent row, the entry row, and the DO arm alike.
+  const normalizedUnpublishAt = new Date(unpublishAt).toISOString()
   const loaded = await loadEntrySnapshot(ctx, entryId)
   if (!loaded.success) {
     return loaded
@@ -177,7 +183,7 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload, opti
   const intentRecorded = await scheduleIntentsRepository.upsertIntent(ctx.db, {
     entryId,
     transitionType: 'unpublish',
-    scheduledAt: unpublishAt,
+    scheduledAt: normalizedUnpublishAt,
     tenantScope: ctx.tenantScope,
     status: 'pending',
   })
@@ -192,7 +198,7 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload, opti
   }
 
   // status:'published' so the service applies its same-status CAS (W5-08 P3).
-  const updated = await updateEntry(ctx, entryId, { unpublishAt, status: 'published' }, optimisticVersion)
+  const updated = await updateEntry(ctx, entryId, { unpublishAt: normalizedUnpublishAt, status: 'published' }, optimisticVersion)
   if (!updated.success) {
     return updated
   }
@@ -200,7 +206,7 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload, opti
     await scheduleOrAwaitSchedulerNotify(
       ctx,
       (async () => {
-        await notifySchedule(ctx.env as unknown as Env, entryId, 'unpublish', unpublishAt, {
+        await notifySchedule(ctx.env as unknown as Env, entryId, 'unpublish', normalizedUnpublishAt, {
           collectionSlug: collection?.slug,
           locales: collection?.supportedLocales,
           tenantScope: ctx.tenantScope,
@@ -220,7 +226,7 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload, opti
         entityType: 'entry',
         entityId: entryId,
         action: 'scheduleUnpublish',
-        changes: { unpublishAt },
+        changes: updated.data as unknown as Record<string, unknown>, // R7 P1: full row (see schedulePublish)
       },
     ],
   }
@@ -255,21 +261,21 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload, optimis
     entryId,
     transitionType: 'publish',
     scheduledAt: null,
-    tenantScope: armed.publish,
+    tenantScope: armed.publish.tenantScope,
     status: 'cancelled',
   })
   await scheduleIntentsRepository.upsertIntent(ctx.db, {
     entryId,
     transitionType: 'unpublish',
     scheduledAt: null,
-    tenantScope: armed.unpublish,
+    tenantScope: armed.unpublish.tenantScope,
     status: 'cancelled',
   })
   let schedulerSyncRequired = false
   try {
     if (ctx.env) {
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish', { tenantScope: armed.publish })
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish', { tenantScope: armed.unpublish })
+      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish', { tenantScope: armed.publish.tenantScope, ...(armed.publish.scheduledAt ? { scheduledAt: armed.publish.scheduledAt } : {}) })
+      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish', { tenantScope: armed.unpublish.tenantScope, ...(armed.unpublish.scheduledAt ? { scheduledAt: armed.unpublish.scheduledAt } : {}) })
       await scheduleIntentsRepository.markDone(ctx.db, entryId, 'publish')
       await scheduleIntentsRepository.markDone(ctx.db, entryId, 'unpublish')
     }
@@ -294,7 +300,7 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload, optimis
         entityType: 'entry',
         entityId: entryId,
         action: 'cancelSchedule',
-        changes: updates,
+        changes: updated.data as unknown as Record<string, unknown>, // R7 P1: full row (see schedulePublish)
       },
     ],
   }
@@ -307,7 +313,10 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload, optimis
  * missing method (mocked module) or any throw degrades to caller scope —
  * i.e. the pre-fix behavior, never worse.
  */
-type ArmedScopes = { publish: string; unpublish: string }
+type ArmedScopes = {
+  publish: { tenantScope: string; scheduledAt?: string | null }
+  unpublish: { tenantScope: string; scheduledAt?: string | null }
+}
 
 async function resolveArmedScopes(
   db: Parameters<CommandHandler>[0]['db'],
@@ -315,13 +324,13 @@ async function resolveArmedScopes(
   callerScope: string | undefined
 ): Promise<ArmedScopes> {
   const fallback = callerScope ?? 'global'
-  const scopes: ArmedScopes = { publish: fallback, unpublish: fallback }
+  const scopes: ArmedScopes = { publish: { tenantScope: fallback }, unpublish: { tenantScope: fallback } }
   const list = (
     scheduleIntentsRepository as unknown as {
       listIntentsForEntry?: (
         db: Parameters<CommandHandler>[0]['db'],
         entryId: string
-      ) => Promise<Array<{ transitionType: string; tenantScope: string }>>
+      ) => Promise<Array<{ transitionType: string; tenantScope: string; scheduledAt?: string | null }>>
     }
   ).listIntentsForEntry
   if (typeof list !== 'function') return scopes
@@ -329,7 +338,7 @@ async function resolveArmedScopes(
     for (const row of await list.call(scheduleIntentsRepository, db, entryId)) {
       if (row.transitionType !== 'publish' && row.transitionType !== 'unpublish') continue
       if (typeof row.tenantScope === 'string' && row.tenantScope.trim().length > 0) {
-        scopes[row.transitionType] = row.tenantScope
+        scopes[row.transitionType] = { tenantScope: row.tenantScope, scheduledAt: row.scheduledAt ?? null }
       }
     }
   } catch {
@@ -359,8 +368,8 @@ export async function cancelDurableSchedule(
   let schedulerSyncRequired = false
 
   let armed: ArmedScopes = {
-    publish: ctx.tenantScope ?? 'global',
-    unpublish: ctx.tenantScope ?? 'global',
+    publish: { tenantScope: ctx.tenantScope ?? 'global' },
+    unpublish: { tenantScope: ctx.tenantScope ?? 'global' },
   }
   try {
     // Ticket 49: read armed partitions BEFORE writing cancelled rows.
@@ -369,14 +378,14 @@ export async function cancelDurableSchedule(
       entryId,
       transitionType: 'publish',
       scheduledAt: null,
-      tenantScope: armed.publish,
+      tenantScope: armed.publish.tenantScope,
       status: 'cancelled',
     })
     const unpublishIntentRecorded = await scheduleIntentsRepository.upsertIntent(ctx.db, {
       entryId,
       transitionType: 'unpublish',
       scheduledAt: null,
-      tenantScope: armed.unpublish,
+      tenantScope: armed.unpublish.tenantScope,
       status: 'cancelled',
     })
     if (publishIntentRecorded === false || unpublishIntentRecorded === false) {
@@ -399,8 +408,8 @@ export async function cancelDurableSchedule(
       // partition self-deadlocks until abort. The firing arm is removed by
       // the alarm itself; settle intents only.
       if (ctx.actor?.source !== 'scheduler') {
-        await cancelScheduleDO(ctx.env, entryId, 'publish', { tenantScope: armed.publish })
-        await cancelScheduleDO(ctx.env, entryId, 'unpublish', { tenantScope: armed.unpublish })
+        await cancelScheduleDO(ctx.env, entryId, 'publish', { tenantScope: armed.publish.tenantScope, ...(armed.publish.scheduledAt ? { scheduledAt: armed.publish.scheduledAt } : {}) })
+        await cancelScheduleDO(ctx.env, entryId, 'unpublish', { tenantScope: armed.unpublish.tenantScope, ...(armed.unpublish.scheduledAt ? { scheduledAt: armed.unpublish.scheduledAt } : {}) })
       }
       await scheduleIntentsRepository.markDone(ctx.db, entryId, 'publish')
       await scheduleIntentsRepository.markDone(ctx.db, entryId, 'unpublish')

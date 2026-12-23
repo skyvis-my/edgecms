@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useNavigate } from '@tanstack/react-router'
 import { Copy } from 'lucide-react'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -43,7 +43,65 @@ const collectionFormSchema = z.object({
       defaultValue: z.unknown().optional(),
       options: z.record(z.string(), z.unknown()).optional(),
     })
-  ),
+  ).superRefine((fields, ctx) => {
+      // PE-272: mirror server coherence (duplicate field names, select
+      // choice values, array itemField names) — MAIN parity.
+      const seen = new Set<string>()
+      fields.forEach((field, index) => {
+        if (seen.has(field.name)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [index, 'name'],
+            message: `Duplicate field name '${field.name}'`,
+          })
+        }
+        seen.add(field.name)
+        if (field.type === 'select') {
+          const choices = (field.options as { choices?: unknown } | undefined)?.choices
+          if (Array.isArray(choices)) {
+            const seenValues = new Set<string>()
+            choices.forEach((choice, choiceIndex) => {
+              const v =
+                choice && typeof choice === 'object'
+                  ? (choice as { value?: unknown }).value
+                  : undefined
+              if (typeof v === 'string') {
+                if (seenValues.has(v)) {
+                  ctx.addIssue({
+                    code: 'custom',
+                    path: [index, 'options', 'choices', choiceIndex, 'value'],
+                    message: `Duplicate choice value '${v}'`,
+                  })
+                }
+                seenValues.add(v)
+              }
+            })
+          }
+        }
+        if (field.type === 'array') {
+          const itemFields = (field.options as { itemFields?: unknown } | undefined)?.itemFields
+          if (Array.isArray(itemFields)) {
+            const seenItems = new Set<string>()
+            itemFields.forEach((item, itemIndex) => {
+              const n =
+                item && typeof item === 'object'
+                  ? (item as { name?: unknown }).name
+                  : undefined
+              if (typeof n === 'string') {
+                if (seenItems.has(n)) {
+                  ctx.addIssue({
+                    code: 'custom',
+                    path: [index, 'options', 'itemFields', itemIndex, 'name'],
+                    message: `Duplicate itemField name '${n}'`,
+                  })
+                }
+                seenItems.add(n)
+              }
+            })
+          }
+        }
+      })
+    }),
 })
 
 export type CollectionFormValues = z.infer<typeof collectionFormSchema>
@@ -102,19 +160,34 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
       supportedLocaleValues[0] ?? collection?.defaultLocale ?? activeTenant?.localeCatalog?.[0] ?? 'en',
     supportedLocales: supportedLocaleValues.length ? supportedLocaleValues : ['en'],
   })
+  // R38 P3: auto-slug only until the user edits the slug by hand — track
+  // the last auto-generated value and stop overwriting once diverged.
+  const autoSlugRef = useRef('')
   useEffect(() => {
     if (mode === 'create' && name) {
-      setValue('slug', slugify(name))
+      const nextSlug = slugify(name)
+      const currentSlug = currentValues.slug
+      if (!currentSlug || currentSlug === autoSlugRef.current) {
+        setValue('slug', nextSlug)
+        autoSlugRef.current = nextSlug
+      }
     }
-  }, [name, mode, setValue])
+  }, [name, mode, setValue, currentValues.slug])
 
   const onSubmit = async (data: CollectionFormValues) => {
-    const defaultLocale =
-      supportedLocaleValues[0] ?? collection?.defaultLocale ?? activeTenant?.localeCatalog?.[0] ?? 'en'
-    const localePayload = {
-      defaultLocale,
-      supportedLocales: supportedLocaleValues.length ? supportedLocaleValues : ['en'],
-    }
+    // R38 P2: edit mode sends the collection's existing locale pair
+    // verbatim — deriving from the tenant catalog silently reset
+    // defaultLocale/supportedLocales on every edit.
+    const localePayload = collection
+      ? {
+          defaultLocale: collection.defaultLocale,
+          supportedLocales: collection.supportedLocales,
+        }
+      : {
+          defaultLocale:
+            supportedLocaleValues[0] ?? activeTenant?.localeCatalog?.[0] ?? 'en',
+          supportedLocales: supportedLocaleValues.length ? supportedLocaleValues : ['en'],
+        }
 
     try {
       if (mode === 'create') {
@@ -130,6 +203,7 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
           input: {
             ...updateInput,
             ...localePayload,
+            expectedUpdatedAt: collection.updatedAt,
           },
         })
         toast.success('Collection updated successfully')

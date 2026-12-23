@@ -2,11 +2,13 @@ import type { AuthEmailSender } from '@/auth/auth-policies'
 import type { Database } from '@/database/db'
 import { logger } from '@/observability/logger'
 import type { ServiceResult } from '@/shared/utils/service-response'
+import { rbacRepository } from '@/auth/rbac.repository'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { invitesRepository, type SignupInviteRow } from './invites.repository'
 
 // fallow-ignore-next-line unused-export
-export const INVITE_TENANT_ROLES = ['owner', 'admin', 'member'] as const
+// PE-234: SAAS parity — editor/viewer are first-class tenant roles.
+export const INVITE_TENANT_ROLES = ['owner', 'admin', 'editor', 'member', 'viewer'] as const
 type InviteTenantRole = (typeof INVITE_TENANT_ROLES)[number]
 
 // fallow-ignore-next-line unused-export
@@ -30,7 +32,9 @@ type SignupInviteView = {
 type CreateInviteInput = {
   email: string
   tenantSlug?: string
-  tenantRole?: InviteTenantRole
+  // PE-234: string so custom tenant role names pass typecheck; create()
+  // validates builtin-or-existing-custom before minting.
+  tenantRole?: InviteTenantRole | string
   expiresInHours?: number
   createdBy?: string
 }
@@ -82,6 +86,11 @@ function toView(row: SignupInviteRow, now = Date.now()): SignupInviteView {
   }
 }
 
+// A consume older than this with no completing user is abandoned and
+// recoverable by a same-token+email retry; fresher consumes stay
+// single-winner under concurrency.
+const INVITE_STALE_CONSUME_MS = 5 * 60 * 1000
+
 export const invitesService = {
   async create(
     db: Database,
@@ -120,6 +129,24 @@ export const invitesService = {
         }
       }
       tenantId = tenant.id
+    }
+
+    if (input.tenantRole && tenantId) {
+      const builtin = (INVITE_TENANT_ROLES as readonly string[]).includes(input.tenantRole)
+      const custom = builtin
+        ? undefined
+        : await rbacRepository
+            .findRoleByTenantAndName(db, tenantId, input.tenantRole)
+            .catch(() => undefined)
+      if (!builtin && !custom) {
+        return {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `tenantRole must be one of: ${INVITE_TENANT_ROLES.join(', ')}, or an existing custom role name for this tenant`,
+          },
+        }
+      }
     }
 
     const token = generateInviteToken()
@@ -166,9 +193,18 @@ export const invitesService = {
     return { success: true, data: rows.map((row) => toView(row, now)) }
   },
 
-  async revoke(db: Database, id: string): Promise<ServiceResult<{ id: string }>> {
+  // R42 PE-147 (SAAS parity): tenant workspace owners/admins list their
+  // tenant's invites (route-guarded in tenants.controller).
+  async listForTenant(db: Database, tenantId: string): Promise<ServiceResult<SignupInviteView[]>> {
+    const rows = await invitesRepository.listForTenant(db, tenantId)
+    const now = Date.now()
+    return { success: true, data: rows.map((r) => toView(r, now)) }
+  },
+
+  async revoke(db: Database, id: string, tenantId?: string): Promise<ServiceResult<{ id: string }>> {
     const existing = await invitesRepository.findById(db, id)
-    if (!existing) {
+    // R42 PE-147 (SAAS parity): cross-tenant revoke reads as not-found.
+    if (!existing || (tenantId !== undefined && existing.tenantId !== tenantId)) {
       return { success: false, error: { code: 'NOT_FOUND', message: `Invite '${id}' not found` } }
     }
     if (!(await invitesRepository.revoke(db, id, Date.now()))) {
@@ -195,17 +231,44 @@ export const invitesService = {
     db: Database,
     input: { token: string; email: string }
   ): Promise<SignupInviteRow | undefined> {
-    return invitesRepository.consume(db, {
-      tokenHash: await hashInviteToken(input.token),
-      email: normalizeEmail(input.email),
-      now: Date.now(),
-    })
+    const tokenHash = await hashInviteToken(input.token)
+    const email = normalizeEmail(input.email)
+    const now = Date.now()
+    const consumed = await invitesRepository.consume(db, { tokenHash, email, now })
+    if (consumed) return consumed
+    // R38 P2: a prior attempt that consumed but never completed (user
+    // creation failed downstream of the consume) must not burn the invite
+    // forever. Recovery requires the same token+email, unrevoked,
+    // unexpired, and no completing user recorded — completion itself
+    // stays single-use via the usedBy CAS in complete().
+    const row = await invitesRepository.findByTokenHash(db, tokenHash)
+    if (!row || row.usedAt === null || row.usedBy !== null || row.revoked) return undefined
+    if (row.email !== email || row.expiresAt <= now) return undefined
+    // PE-243: if NO user exists for this email and the consume is older
+    // than a short grace window, the prior attempt failed before/at
+    // insert — reconsume instead of forcing the full 5-minute dead
+    // window. The grace keeps genuinely concurrent signups (insert not
+    // yet landed) single-winner via the stale-window path below.
+    const existingUserId = await tenantsRepository
+      .findUserIdByIdOrEmail(db, email)
+      .catch(() => null)
+    if (!existingUserId && now - row.usedAt > 2_000) {
+      return invitesRepository.reconsume(db, row.id, row.usedAt, now)
+    }
+    // Staleness window: a consume from an in-flight concurrent signup is
+    // seconds old and must stay single-winner; only an abandoned consume
+    // (no completion within the window) is recoverable.
+    if (now - row.usedAt <= INVITE_STALE_CONSUME_MS) return undefined
+    return invitesRepository.reconsume(db, row.id, row.usedAt, now)
   },
 
   async complete(db: Database, input: { token: string; userId: string }): Promise<void> {
     const row = await invitesRepository.findByTokenHash(db, await hashInviteToken(input.token))
-    if (!row || row.usedAt === null || row.usedBy !== null || row.revoked) return
-    await invitesRepository.setUsedBy(db, row.id, input.userId)
+    if (!row || row.usedAt === null || row.revoked) return
+    if (row.usedBy !== null && row.usedBy !== input.userId) return
+    // R38 P2: grant membership BEFORE stamping usedBy, and stay re-runnable
+    // for the same user. Previously a membership failure left usedBy set
+    // with no membership and no retry path (usedBy non-null early-return).
     if (row.tenantId && row.tenantRole) {
       const existing = await tenantsRepository.findTenantUser(db, row.tenantId, input.userId)
       if (!existing) {
@@ -217,5 +280,6 @@ export const invitesService = {
         })
       }
     }
+    if (row.usedBy === null) await invitesRepository.setUsedBy(db, row.id, input.userId)
   },
 }

@@ -30,9 +30,14 @@ vi.mock('@/collections/collections.repository', () => ({
   },
 }))
 
+vi.mock('@/entries/entries.service', () => ({
+  entriesService: { update: vi.fn() },
+}))
+
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { relationsRepository } from '../../relations/relations.repository'
+import { entriesService } from '@/entries/entries.service'
 
 const mockRelRepo = relationsRepository as unknown as {
   link: ReturnType<typeof vi.fn>
@@ -49,12 +54,29 @@ const mockEntriesRepo = entriesRepository as unknown as {
 const mockCollectionsRepo = collectionsRepository as unknown as {
   findById: ReturnType<typeof vi.fn>
 }
+const mockEntriesService = entriesService as unknown as {
+  update: ReturnType<typeof vi.fn>
+}
 
 describe('relationsService', () => {
   const db = {} as Database
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockEntriesService.update.mockResolvedValue({ success: true, data: {} })
+    mockRelRepo.findBySourceEntryAndField.mockResolvedValue([])
+    mockRelRepo.findBySourceEntry.mockResolvedValue([]) // R40 PE-67 default
+    mockCollectionsRepo.findById.mockResolvedValue({
+      id: 'c1',
+      tenantId: 'global',
+      fields: [
+        {
+          name: 'author',
+          type: 'relation',
+          options: { targetCollectionId: 'c2', relationType: 'one-to-many' },
+        },
+      ],
+    })
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(
       'mock-uuid' as `${string}-${string}-${string}-${string}-${string}`
     )
@@ -76,10 +98,12 @@ describe('relationsService', () => {
 
     it('creates a relation when both entries exist', async () => {
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e2', collectionId: 'c2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
       const createdRelation = makeRelationRow({ id: 'mock-uuid' })
       mockRelRepo.link.mockResolvedValue(createdRelation)
+      mockRelRepo.findBySourceEntryAndField.mockResolvedValue([createdRelation])
 
       const result = await relationsService.link(db, baseLinkInput)
       expect(result.success).toBe(true)
@@ -106,7 +130,7 @@ describe('relationsService', () => {
 
     it('returns NOT_FOUND when target entry does not exist', async () => {
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
         .mockResolvedValueOnce(undefined)
 
       const result = await relationsService.link(db, baseLinkInput)
@@ -114,9 +138,20 @@ describe('relationsService', () => {
     })
 
     it('enforces one-to-one cardinality', async () => {
+      mockCollectionsRepo.findById.mockResolvedValue({
+        id: 'c1',
+        tenantId: 'global',
+        fields: [
+          {
+            name: 'author',
+            type: 'relation',
+            options: { targetCollectionId: 'c2', relationType: 'one-to-one' },
+          },
+        ],
+      })
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e2', collectionId: 'c2' }))
       mockRelRepo.countBySourceEntryAndField.mockResolvedValue(1)
 
       const result = await relationsService.link(db, {
@@ -128,11 +163,29 @@ describe('relationsService', () => {
     })
 
     it('allows one-to-one when no existing relation', async () => {
+      // (third findById Once appended below via count line anchor)
+      mockCollectionsRepo.findById.mockResolvedValue({
+        id: 'c1',
+        tenantId: 'global',
+        fields: [
+          {
+            name: 'author',
+            type: 'relation',
+            options: { targetCollectionId: 'c2', relationType: 'one-to-one' },
+          },
+        ],
+      })
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e2', collectionId: 'c2' }))
+      mockEntriesRepo.findById.mockResolvedValueOnce(
+        makeEntryRow({ id: 'e1', collectionId: 'c1' })
+      )
       mockRelRepo.countBySourceEntryAndField.mockResolvedValue(0)
       mockRelRepo.link.mockResolvedValue(makeRelationRow())
+      mockRelRepo.findBySourceEntryAndField.mockResolvedValue([
+        makeRelationRow({ relationType: 'one-to-one' }),
+      ])
 
       const result = await relationsService.link(db, {
         ...baseLinkInput,
@@ -144,8 +197,9 @@ describe('relationsService', () => {
 
     it('handles UNIQUE constraint violation as DUPLICATE_RELATION', async () => {
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e2', collectionId: 'c2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1', data: { author: ['e2'] } }))
       mockRelRepo.link.mockRejectedValue(new Error('UNIQUE constraint failed'))
 
       const result = await relationsService.link(db, baseLinkInput)
@@ -154,8 +208,9 @@ describe('relationsService', () => {
 
     it('rethrows non-unique-constraint errors', async () => {
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e2', collectionId: 'c2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1', data: { author: ['e2'] } }))
       mockRelRepo.link.mockRejectedValue(new Error('Database connection lost'))
 
       await expect(relationsService.link(db, baseLinkInput)).rejects.toThrow(
@@ -165,7 +220,7 @@ describe('relationsService', () => {
 
     it('rejects a cross-tenant target when tenant-scoped (H2)', async () => {
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
         .mockResolvedValueOnce(undefined)
 
       const result = await relationsService.link(db, baseLinkInput, 't1')
@@ -177,59 +232,84 @@ describe('relationsService', () => {
 
     it('stamps the explicit tenant on the created row', async () => {
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e2' }))
-      mockRelRepo.link.mockResolvedValue(makeRelationRow())
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e2', collectionId: 'c2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+      mockRelRepo.findBySourceEntryAndField.mockResolvedValue([makeRelationRow()])
 
       const result = await relationsService.link(db, baseLinkInput, 't1')
       expect(result.success).toBe(true)
-      expect(mockRelRepo.link).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ tenantId: 't1' })
+      // R36 P2-6: explicit tenant stamps the versioned data rewrite + sync scope.
+      expect(mockEntriesService.update).toHaveBeenCalledWith(
+        db,
+        'e1',
+        expect.objectContaining({ data: expect.objectContaining({ author: ['e2'] }) }),
+        undefined,
+        1,
+        't1'
       )
+      expect(mockRelRepo.findBySourceEntryAndField).toHaveBeenCalledWith(db, 'e1', 'author', 't1')
     })
 
     it('resolves tenant from the source collection when unscoped', async () => {
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e2' }))
-      mockCollectionsRepo.findById.mockResolvedValue({ id: 'c1', tenantId: 'acme' })
-      mockRelRepo.link.mockResolvedValue(makeRelationRow())
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e2', collectionId: 'c2' }))
+      mockEntriesRepo.findById.mockResolvedValueOnce(
+        makeEntryRow({ id: 'e1', collectionId: 'c1' })
+      )
+      mockCollectionsRepo.findById.mockResolvedValue({
+        id: 'c1',
+        tenantId: 'acme',
+        fields: [
+          {
+            name: 'author',
+            type: 'relation',
+            options: { targetCollectionId: 'c2', relationType: 'one-to-many' },
+          },
+        ],
+      })
+      mockRelRepo.findBySourceEntryAndField.mockResolvedValue([makeRelationRow()])
 
       const result = await relationsService.link(db, baseLinkInput)
       expect(result.success).toBe(true)
-      expect(mockCollectionsRepo.findById).toHaveBeenCalledWith(db, 'c1')
-      expect(mockRelRepo.link).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ tenantId: 'acme' })
+      expect(mockCollectionsRepo.findById).toHaveBeenCalledWith(db, 'c1', undefined)
+      expect(mockEntriesService.update).toHaveBeenCalledWith(
+        db,
+        'e1',
+        expect.objectContaining({ data: expect.objectContaining({ author: ['e2'] }) }),
+        undefined,
+        1,
+        'acme'
       )
     })
 
-    it('defaults tenant to global when unscoped and collection unknown', async () => {
+    it('returns NOT_FOUND when the source collection is unknown', async () => {
       mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e1' }))
-        .mockResolvedValueOnce(makeEntryRow({ id: 'e2' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+        .mockResolvedValueOnce(makeEntryRow({ id: 'e2', collectionId: 'c2' }))
       mockCollectionsRepo.findById.mockResolvedValue(undefined)
       mockRelRepo.link.mockResolvedValue(makeRelationRow())
 
       const result = await relationsService.link(db, baseLinkInput)
-      expect(result.success).toBe(true)
-      expect(mockRelRepo.link).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({ tenantId: 'global' })
-      )
+      expectServiceFailure(result, 'NOT_FOUND', 'Source collection')
+      expect(mockRelRepo.link).not.toHaveBeenCalled()
     })
   })
 
   describe('unlink', () => {
     it('removes an existing relation', async () => {
-      mockRelRepo.unlinkByEntries.mockResolvedValue(true)
+      mockEntriesRepo.findById.mockResolvedValue(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+      mockCollectionsRepo.findById.mockResolvedValue({ id: 'c1', tenantId: 'acme', fields: [] } as never)
+      mockRelRepo.findBySourceEntryAndField.mockResolvedValue([
+        makeRelationRow({ targetEntryId: 'e2' }),
+      ])
 
       const result = await relationsService.unlink(db, {
         sourceEntryId: 'e1',
         targetEntryId: 'e2',
         fieldName: 'author',
-      })
+      }, 'acme')
 
       expect(result.success).toBe(true)
       if (result.success) {
@@ -238,13 +318,14 @@ describe('relationsService', () => {
     })
 
     it('returns NOT_FOUND when relation does not exist', async () => {
-      mockRelRepo.unlinkByEntries.mockResolvedValue(false)
+      mockEntriesRepo.findById.mockResolvedValue(undefined)
+      mockRelRepo.findBySourceEntryAndField.mockResolvedValue([])
 
       const result = await relationsService.unlink(db, {
         sourceEntryId: 'e1',
         targetEntryId: 'e2',
         fieldName: 'author',
-      })
+      }, 'acme')
 
       expectNotFound(result)
     })
@@ -262,9 +343,11 @@ describe('relationsService', () => {
       expect(mockRelRepo.unlinkByEntries).not.toHaveBeenCalled()
     })
 
-    it('passes tenant through to unlinkByEntries', async () => {
-      mockEntriesRepo.findById.mockResolvedValue(makeEntryRow({ id: 'e1' }))
-      mockRelRepo.unlinkByEntries.mockResolvedValue(true)
+    it('passes tenant through to the unlink rewrite scope', async () => {
+      mockEntriesRepo.findById.mockResolvedValue(makeEntryRow({ id: 'e1', collectionId: 'c1' }))
+      mockRelRepo.findBySourceEntryAndField.mockResolvedValue([
+        makeRelationRow({ targetEntryId: 'e2' }),
+      ])
 
       const result = await relationsService.unlink(
         db,
@@ -273,11 +356,13 @@ describe('relationsService', () => {
       )
 
       expect(result.success).toBe(true)
-      expect(mockRelRepo.unlinkByEntries).toHaveBeenCalledWith(
+      expect(mockRelRepo.findBySourceEntryAndField).toHaveBeenCalledWith(db, 'e1', 'author', 't1')
+      expect(mockEntriesService.update).toHaveBeenCalledWith(
         db,
         'e1',
-        'e2',
-        'author',
+        { data: {} },
+        undefined,
+        1,
         't1'
       )
     })
@@ -288,7 +373,7 @@ describe('relationsService', () => {
       const relations = [makeRelationRow(), makeRelationRow({ id: 'r2' })]
       mockRelRepo.findBySourceEntry.mockResolvedValue(relations)
 
-      const result = await relationsService.getRelationsForEntry(db, 'e1')
+      const result = await relationsService.getRelationsForEntry(db, 'e1', undefined, 'acme')
       expect(result.success).toBe(true)
       if (result.success) {
         expect(result.data).toEqual(relations)
@@ -298,8 +383,8 @@ describe('relationsService', () => {
     it('filters by fieldName when provided', async () => {
       mockRelRepo.findBySourceEntry.mockResolvedValue([])
 
-      await relationsService.getRelationsForEntry(db, 'e1', 'tags')
-      expect(mockRelRepo.findBySourceEntry).toHaveBeenCalledWith(db, 'e1', 'tags', undefined)
+      await relationsService.getRelationsForEntry(db, 'e1', 'tags', 'acme')
+      expect(mockRelRepo.findBySourceEntry).toHaveBeenCalledWith(db, 'e1', 'tags', 'acme')
     })
 
     it('passes tenant through to findBySourceEntry', async () => {
@@ -315,7 +400,7 @@ describe('relationsService', () => {
       const relations = [makeRelationRow({ targetEntryId: 'e2' })]
       mockRelRepo.findByTargetEntry.mockResolvedValue(relations)
 
-      const result = await relationsService.getRelationsForTarget(db, 'e2')
+      const result = await relationsService.getRelationsForTarget(db, 'e2', 'acme')
       expect(result.success).toBe(true)
       if (result.success) {
         expect(result.data).toEqual(relations)

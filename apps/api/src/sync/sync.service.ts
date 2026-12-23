@@ -1,9 +1,12 @@
 import { schemaSnapshotsRepository } from '@/collections/schema-snapshots.repository'
 import type { CommandContext } from '@/commands/engine'
+import type { WaitUntilContext } from '@/commands/deferred-work'
+import type { Env } from '@/env'
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { syncRepository } from './sync.repository'
+import { logger } from '@/observability/logger'
 
 export const MAX_SYNC_PULL_LIMIT = 500
 
@@ -25,6 +28,7 @@ export type SyncPushInputCommand = {
   optimisticVersion?: number
   dryRun?: boolean
   transactionId?: string
+  previewReceipt?: string
   /**
    * Client-owned replay guard for this single command (ticket 40). Mirrors
    * `commandEnvelope.idempotencyKey` so both push and POST /api/admin/commands
@@ -35,7 +39,8 @@ export type SyncPushInputCommand = {
 
 export type SyncPushResult = {
   index: number
-  status: 'success' | 'conflict' | 'failed'
+  /** 'dry_run' = nothing was applied because the caller asked for a preview. */
+  status: 'success' | 'conflict' | 'failed' | 'dry_run'
   /**
    * True when the command was NOT re-run: an earlier push already reached a
    * terminal outcome for this key and the engine returned that stored outcome.
@@ -54,7 +59,8 @@ type ExecuteCommandFn = (ctx: CommandContext, envelope: CommandEnvelope) => Prom
 
 type FindEntryByIdFn = (
   db: Database,
-  id: string
+  id: string,
+  tenantId?: string
 ) => Promise<
   | {
       version: number
@@ -115,8 +121,47 @@ export async function pullSyncChanges(params: {
   )
 }
 
+// R41 PE-117: isolate-local probe memo. Every sync pull used to run the
+// latest-snapshot lookup PLUS an existing-changelog probe (and a write
+// attempt on cold pulls); in steady state the snapshot id is stable for
+// long stretches, so memoize (tenantScope -> snapshotId, checkedAt) and
+// skip the existing-check while the memo is fresh. A new snapshot id
+// busts the memo immediately; the TTL only bounds how long a changelog
+// row deleted out-of-band stays assumed-present.
+const schemaSnapshotProbeCache = new Map<string, { snapshotId: string; checkedAt: number }>()
+const SCHEMA_SNAPSHOT_PROBE_TTL_MS = 60_000
+
+// PE-266: a transient seed failure must not fail the whole sync pull
+// (previously every pull rethrew pre-query until the memo was set).
+// The pull proceeds without the seed this round; memo stays unset so
+// the next pull retries it.
 async function ensureSchemaSnapshotChange(db: Database, tenantScope?: string): Promise<void> {
+  try {
+    await ensureSchemaSnapshotChangeInner(db, tenantScope)
+  } catch (err) {
+    logger.warn('schema_snapshot_seed_failed', {
+      tenantScope: tenantScope ?? 'global',
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
+async function ensureSchemaSnapshotChangeInner(db: Database, tenantScope?: string): Promise<void> {
   const snapshotTenant = tenantScope ?? 'global'
+  const snapshotId = await schemaSnapshotsRepository.findLatestSnapshotId(db, snapshotTenant)
+  if (!snapshotId) return
+
+  const memoized = schemaSnapshotProbeCache.get(snapshotTenant)
+  if (
+    memoized &&
+    memoized.snapshotId === snapshotId &&
+    Date.now() - memoized.checkedAt < SCHEMA_SNAPSHOT_PROBE_TTL_MS
+  ) {
+    return
+  }
+
+  // Cold/stale path only (R42 PE-180): the changelog seed below needs the
+  // full row; the hot memo path above stays id-only.
   const snapshot = await schemaSnapshotsRepository.findLatestSnapshot(db, snapshotTenant)
   if (!snapshot) return
 
@@ -125,24 +170,40 @@ async function ensureSchemaSnapshotChange(db: Database, tenantScope?: string): P
     entityId: snapshot.id,
     tenantScope,
   })
-  if (existing) return
+  if (existing) {
+    schemaSnapshotProbeCache.set(snapshotTenant, { snapshotId: snapshot.id, checkedAt: Date.now() })
+    return
+  }
 
-  await syncRepository.insertChangeLogEntry(db, {
-    id: crypto.randomUUID(),
-    entityType: 'schema_snapshot',
-    entityId: snapshot.id,
-    commandId: null,
-    changeType: 'upsert',
-    tenantScope: tenantScope ?? null,
-    payload: {
-      id: snapshot.id,
-      tenantId: snapshot.tenantId,
-      schemaVersion: snapshot.schemaVersion,
-      payload: snapshot.payload,
-      createdAt: snapshot.createdAt,
-    },
-    timestamp: new Date().toISOString(),
-  })
+  // R40 PE-80: deterministic id makes concurrent cold pulls converge on
+  // one changelog row (PK conflict on the loser) instead of duplicating
+  // the snapshot change for every racing pull.
+  try {
+    await syncRepository.insertChangeLogEntry(db, {
+      id: `schema_snapshot:${snapshot.id}`,
+      entityType: 'schema_snapshot',
+      entityId: snapshot.id,
+      commandId: null,
+      changeType: 'upsert',
+      tenantScope: tenantScope ?? null,
+      payload: {
+        id: snapshot.id,
+        tenantId: snapshot.tenantId,
+        schemaVersion: snapshot.schemaVersion,
+        payload: snapshot.payload,
+        createdAt: snapshot.createdAt,
+      },
+      timestamp: new Date().toISOString(),
+    })
+  } catch (err) {
+    const raced = await syncRepository.findExistingChangeLogEntry(db, {
+      entityType: 'schema_snapshot',
+      entityId: snapshot.id,
+      tenantScope,
+    })
+    if (!raced) throw err
+  }
+  schemaSnapshotProbeCache.set(snapshotTenant, { snapshotId: snapshot.id, checkedAt: Date.now() })
 }
 
 /**
@@ -171,6 +232,23 @@ function isCachedOutcome(
   return executedMs < startedMs
 }
 
+/**
+ * R19 P2-24 (MAIN parity): a command-level key wins; otherwise the
+ * batch `Idempotency-Key` header expands to `<key>:<index>` so the
+ * commands in one push stay distinct keys. No key at all returns
+ * undefined — the engine mints a random commandId and does not dedup.
+ */
+export function resolveSyncPushIdempotencyKey(params: {
+  batchKey?: string
+  commandKey?: string
+  index: number
+}): string | undefined {
+  const commandKey = params.commandKey?.trim()
+  if (commandKey) return commandKey
+  const batchKey = params.batchKey?.trim()
+  return batchKey ? `${batchKey}:${params.index}` : undefined
+}
+
 export async function executeSyncPushCommands(params: {
   commands: SyncPushInputCommand[]
   userId: string
@@ -187,7 +265,13 @@ export async function executeSyncPushCommands(params: {
    */
   actorTenantId?: string
   actorTenantRole?: string
-  findEntryByIdFn?: FindEntryByIdFn
+  findEntryByIdFn?: FindEntryByIdFn  /** R11 P1-3/P2-24 (MAIN parity): worker env for CDN/webhook effects. */
+  env?: Env
+  /** Batch-level `Idempotency-Key` header, expanded to `<key>:<index>` per command. */
+  batchIdempotencyKey?: string
+  /** Request execution context anchoring deferred work (changelog) to the push request. */
+  executionCtx?: WaitUntilContext
+
 }): Promise<SyncPushResult[]> {
   const { commands, userId, db, kv, syncChannel, executeCommandFn } = params
   const findEntryByIdFn = params.findEntryByIdFn ?? entriesRepository.findById
@@ -196,13 +280,20 @@ export async function executeSyncPushCommands(params: {
 
   for (const [index, command] of commands.entries()) {
     try {
-      const enrichedCommand = toCommandEnvelope(command, userId)
+      const idempotencyKey = resolveSyncPushIdempotencyKey({
+        batchKey: params.batchIdempotencyKey,
+        commandKey: command.idempotencyKey,
+        index,
+      })
+      const enrichedCommand = toCommandEnvelope(command, userId, idempotencyKey)
       const startedAt = new Date().toISOString()
       const result = await executeCommandFn(
         {
           db,
           actor: enrichedCommand.actor,
           kv,
+          env: params.env,
+          executionCtx: params.executionCtx,
           tenantScope: params.actorTenantId,
           actorTenantId: params.actorTenantId,
           actorTenantRole: params.actorTenantRole,
@@ -210,7 +301,7 @@ export async function executeSyncPushCommands(params: {
         },
         enrichedCommand
       )
-      const replayed = command.idempotencyKey
+      const replayed = idempotencyKey
         ? isCachedOutcome(result.executedAt, startedAt, result.error?.code)
         : false
       results.push(
@@ -219,6 +310,7 @@ export async function executeSyncPushCommands(params: {
           enrichedCommand,
           findEntryByIdFn,
           replayed,
+          tenantScope: params.actorTenantId ?? syncChannel,
         })
       )
     } catch (error) {
@@ -236,16 +328,40 @@ export async function executeSyncPushCommands(params: {
   return results
 }
 
-function toCommandEnvelope(command: SyncPushInputCommand, userId: string): CommandEnvelope {
+
+/** R29 P3 (A31): receipt replays via sync fold tx sub sources to 'ai'
+ *  (controller parity) — engine compares subs before receipt verify. */
+function foldSyncTransactionSources(
+  type: string,
+  payload: Record<string, unknown>,
+  previewReceipt?: string
+): Record<string, unknown> {
+  if (!previewReceipt || type !== 'transaction') return payload
+  const commands = payload.commands
+  if (!Array.isArray(commands)) return payload
+  return {
+    ...payload,
+    commands: commands.map((sub) => {
+      if (!sub || typeof sub !== 'object') return sub
+      const actor = (sub as { actor?: unknown }).actor
+      if (!actor || typeof actor !== 'object') return sub
+      return { ...sub, actor: { ...actor, source: 'sync' } }
+    }),
+  }
+}
+
+function toCommandEnvelope(command: SyncPushInputCommand, userId: string, idempotencyKey?: string): CommandEnvelope {
   return {
     type: command.type as CommandEnvelope['type'],
-    payload: command.payload,
+    payload: foldSyncTransactionSources(command.type, command.payload, command.previewReceipt),
     actor: { userId, source: 'sync' },
     timestamp: command.timestamp ?? new Date().toISOString(),
     optimisticVersion: command.optimisticVersion,
     dryRun: command.dryRun,
     transactionId: command.transactionId,
-    idempotencyKey: command.idempotencyKey,
+    // R27 P3: carry the staged preview receipt (see MAIN sync.service).
+    previewReceipt: command.previewReceipt,
+    idempotencyKey: idempotencyKey ?? command.idempotencyKey,
   }
 }
 
@@ -257,6 +373,7 @@ async function classifyPushResult(
     enrichedCommand: CommandEnvelope
     findEntryByIdFn: FindEntryByIdFn
     replayed: boolean
+    tenantScope?: string
   }
 ): Promise<SyncPushResult> {
   const replayMark = ctx.replayed ? { replayed: true } : {}
@@ -266,7 +383,7 @@ async function classifyPushResult(
         ? ctx.enrichedCommand.payload.entryId
         : undefined
 
-    const latestEntry = entryId ? await ctx.findEntryByIdFn(ctx.db, entryId) : undefined
+    const latestEntry = entryId ? await ctx.findEntryByIdFn(ctx.db, entryId, ctx.tenantScope) : undefined
 
     return {
       index,
@@ -281,6 +398,12 @@ async function classifyPushResult(
           }
         : undefined,
     }
+  }
+
+  // A preview is not a failure (MAIN parity): the engine terminates
+  // transaction previews as 'dry_run'; falling through would post it failed.
+  if (result.status === 'dry_run') {
+    return { index, ...replayMark, status: 'dry_run', data: result.data }
   }
 
   if (result.status === 'success') {

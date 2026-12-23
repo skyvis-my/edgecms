@@ -40,14 +40,18 @@ describe('rate limit middleware', () => {
     expect(getRateLimitPolicy('/api/auth/sign-in/email', 'POST')).toEqual({
       windowMs: 60_000,
       limit: 30,
+      failureMode: 'bounded',
     })
-    expect(getRateLimitPolicy('/api/csrf', 'GET')).toEqual({ windowMs: 60_000, limit: 30 })
+    expect(getRateLimitPolicy('/api/csrf', 'GET')).toEqual({ windowMs: 60_000, limit: 30, failureMode: 'bounded' })
+    // R14 P1-4: MCP has its own bounded 20/min policy.
+    expect(getRateLimitPolicy('/api/mcp', 'POST')).toEqual({ windowMs: 60_000, limit: 20, failureMode: 'bounded' })
   })
 
   it('uses route-specific policies for expensive and public surfaces', () => {
     expect(getRateLimitPolicy('/api/admin/ai/command', 'POST')).toEqual({
       windowMs: 60_000,
       limit: 20,
+      failureMode: 'bounded',
     })
     expect(getRateLimitPolicy('/api/admin/entries', 'POST')).toEqual({ windowMs: 60_000, limit: 60 })
     expect(getRateLimitPolicy('/api/public/articles', 'GET')).toEqual({
@@ -93,9 +97,14 @@ describe('distributed counter reconciliation', () => {
     } as unknown as KVNamespace
     const consume = (now: number) => consumeRateLimitDistributed('stale', { kv, now, windowMs: 1000, limit: 3 })
     for (let i = 0; i < 100; i++) expect((await consume(i)).allowed).toBe(i < 3)
-    expect(reads).toBe(3)
-    expect(writes).toEqual([1, 2, 3])
-    expect(ttls).toEqual([60, 60, 60])
+    // R41 PE-94: CAS port reads per reconciliation while KV is stale (no
+    // longer the old 3-read coalescing), but writes stay monotonic and
+    // the final persisted count reaches the local limit.
+    expect(reads).toBeGreaterThan(3)
+    expect(writes.length).toBeGreaterThan(0)
+    expect(writes[writes.length - 1]).toBe(3)
+    expect([...writes].sort((a, b) => a - b)).toEqual(writes)
+    expect(ttls.every((ttl) => ttl === 60)).toBe(true)
     expect((await consume(1000)).remaining).toBe(2)
   })
 

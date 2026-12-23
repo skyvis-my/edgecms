@@ -1,9 +1,10 @@
-import { and, desc, eq, gt, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm'
 import { clampCount, clampPage, clampPerPage, MAX_PAGE_WINDOW } from '@/shared/utils/pagination'
 import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { publicEntryStatuses } from '@/shared/schemas/entry'
 import { collections, entries, entryVersions } from '@/database/schema'
+import { buildPublicVisibilityConditions } from '@/entries/visibility'
 
 export type EntryRow = typeof entries.$inferSelect
 
@@ -20,6 +21,7 @@ export interface EntryFilters {
   status?: string
   page?: number
   perPage?: number
+  q?: string
   extraConditions?: SQL[]
   orderByClause?: SQL
   skipCount?: boolean
@@ -35,17 +37,12 @@ interface PublicVisibilityFilters {
   skipCount?: boolean
 }
 
-function buildPublicVisibilityConditions(now: string): SQL[] {
-  return [
-    inArray(entries.status, publicEntryStatuses),
-    or(isNull(entries.publishAt), lte(entries.publishAt, now))!,
-    or(isNull(entries.unpublishAt), gt(entries.unpublishAt, now))!,
-  ]
-}
-
 function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'
 }
+
+/** Batch id-list cap shared by handlers and dry-run previews (MAIN parity). */
+export const ENTRY_BATCH_MAX_IDS = 100
 
 export const entriesRepository = {
   /** One bounded search pool. Resolve slugs without a second collection query. */
@@ -69,7 +66,9 @@ export const entriesRepository = {
         ...buildPublicVisibilityConditions(new Date().toISOString()),
       ))
       .orderBy(desc(entries.createdAt))
-      .limit(Math.max(filters.limit * 3, 20))
+      // R28 P2 (A22, MAIN parity): fixed 500-row pool — max(limit*3,20)
+      // starved fallback ranking to 20-60 candidates.
+      .limit(500)
     return { rows }
   },
 
@@ -179,6 +178,81 @@ export const entriesRepository = {
     return { rows, total }
   },
 
+  // R33 P2 (#9): MAIN-parity sweep source — most recently updated published
+  // entries (id + owning tenant via collections join).
+  async findRecentlyPublished(
+    db: Database,
+    limit = 25,
+    cursor?: { updatedAt: string; id: string } | null
+  ) {
+    const boundedLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 25))
+    const selectPage = () =>
+      db
+        .select({ id: entries.id, tenantId: collections.tenantId, updatedAt: entries.updatedAt })
+        .from(entries)
+        .innerJoin(collections, eq(entries.collectionId, collections.id))
+    // R41 PE-101: cursor omitted keeps the legacy most-recent window; the
+    // sweep passes an explicit cursor (null = corpus start) and pages
+    // ASCENDING so repeated ticks drain instead of re-processing the
+    // newest `limit` rows forever.
+    if (cursor === undefined) {
+      const rows = await selectPage()
+        .where(eq(entries.status, 'published'))
+        .orderBy(desc(entries.updatedAt))
+        .limit(boundedLimit)
+      return rows.map((row) => ({ id: row.id, tenantId: row.tenantId ?? 'global', updatedAt: row.updatedAt }))
+    }
+    const rows = await selectPage()
+      .where(
+        and(
+          eq(entries.status, 'published'),
+          ...(cursor
+            ? [
+                or(
+                  gt(entries.updatedAt, cursor.updatedAt),
+                  and(eq(entries.updatedAt, cursor.updatedAt), gt(entries.id, cursor.id))
+                ),
+              ]
+            : [])
+        )
+      )
+      .orderBy(asc(entries.updatedAt), asc(entries.id))
+      .limit(boundedLimit)
+    return rows.map((row) => ({ id: row.id, tenantId: row.tenantId ?? 'global', updatedAt: row.updatedAt }))
+  },
+
+  /**
+   * R41 PE-100: one ascending (updatedAt, id) page of published entries
+   * (full rows + owning tenant) behind the FTS sweep cursor.
+   */
+  async findPublishedForSweep(
+    db: Database,
+    cursor: { updatedAt: string; id: string } | null,
+    limit = 25
+  ) {
+    const boundedLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 25))
+    const rows = await db
+      .select({ entry: entries, tenantId: collections.tenantId })
+      .from(entries)
+      .innerJoin(collections, eq(entries.collectionId, collections.id))
+      .where(
+        and(
+          eq(entries.status, 'published'),
+          ...(cursor
+            ? [
+                or(
+                  gt(entries.updatedAt, cursor.updatedAt),
+                  and(eq(entries.updatedAt, cursor.updatedAt), gt(entries.id, cursor.id))
+                ),
+              ]
+            : [])
+        )
+      )
+      .orderBy(asc(entries.updatedAt), asc(entries.id))
+      .limit(boundedLimit)
+    return rows.map((row) => ({ ...row.entry, tenantId: row.tenantId ?? 'global' }))
+  },
+
   async findById(db: Database, id: string, tenantId?: string): Promise<EntryRow | undefined> {
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
@@ -221,12 +295,20 @@ export const entriesRepository = {
       throw new Error('Maximum 100 IDs per batch request')
     }
     const tenantScope = resolveTenantScope(tenantId)
-    const rows = await db
-      .select({ entry: entries })
-      .from(entries)
-      .innerJoin(collections, eq(entries.collectionId, collections.id))
-      .where(and(inArray(entries.id, uniqueIds), eq(collections.tenantId, tenantScope)))
-      .limit(100)
+    // R30 P2 (A6): chunk at 98 — 100 ids + tenant bind overflowed D1's
+    // 100-bind ceiling at exactly 100 ids.
+    const rows: Array<{ entry: typeof entries.$inferSelect }> = []
+    for (let i = 0; i < uniqueIds.length; i += 98) {
+      const chunk = uniqueIds.slice(i, i + 98)
+      rows.push(
+        ...(await db
+          .select({ entry: entries })
+          .from(entries)
+          .innerJoin(collections, eq(entries.collectionId, collections.id))
+          .where(and(inArray(entries.id, chunk), eq(collections.tenantId, tenantScope)))
+          .limit(98))
+      )
+    }
     return rows.map((r) => r.entry)
   },
 

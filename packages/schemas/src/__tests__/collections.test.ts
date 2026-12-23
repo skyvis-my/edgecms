@@ -70,6 +70,7 @@ describe('@edgecms/schemas collections', () => {
     expect(supportedCollectionFieldTypes).toEqual([
       'text',
       'richtext',
+      'markdown',
       'number',
       'boolean',
       'date',
@@ -77,6 +78,11 @@ describe('@edgecms/schemas collections', () => {
       'relation',
       'json',
       'array',
+      'select',
+      'email',
+      'url',
+      'slug',
+      'color',
     ])
   })
 

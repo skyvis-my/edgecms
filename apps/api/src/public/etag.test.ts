@@ -3,10 +3,11 @@ import { describe, expect, it } from 'bun:test'
 const { generateWeakETag } = (await import(`./etag`)) as any
 
 describe('generateWeakETag', () => {
-  it('uses generatedAt as the marker when present', () => {
-    expect(generateWeakETag('t:global:c:posts', { generatedAt: '2024-01-01T00:00:00.000Z' })).toBe(
-      'W/"abcf505c"'
-    )
+  it('ignores generatedAt so identical content keeps a stable ETag (R42 PE-175)', () => {
+    const a = generateWeakETag('t:global:c:posts', { generatedAt: '2024-01-01T00:00:00.000Z' })
+    expect(a).toBe(generateWeakETag('t:global:c:posts', { generatedAt: '2025-06-06T00:00:00.000Z' }))
+    expect(a).toBe(generateWeakETag('t:global:c:posts', {}))
+    expect(a).toBe('W/"dbb8df78"')
   })
 
   it('prefers entry.updatedAt over entry.version', () => {
@@ -31,12 +32,12 @@ describe('generateWeakETag', () => {
     expect(generateWeakETag('t:e', { entries: [] })).toBe('W/"e47486fe"')
   })
 
-  it('only includes the first 25 entries in the item keys', () => {
+  it('includes every entry in the item keys (R40 PE-85)', () => {
     const head = Array.from({ length: 25 }, (_, i) => ({ id: `h${i}`, updatedAt: `u${i}` }))
     const withTailA = [...head, { id: 'x1', updatedAt: 'xa' }, { id: 'x2', updatedAt: 'xb' }]
     const withTailB = [...head, { id: 'y1', updatedAt: 'ya' }, { id: 'y2', updatedAt: 'yb' }]
     const hash = (list: unknown[]) => generateWeakETag('t:cap', { entries: list })
-    expect(hash(withTailA)).toBe(hash(withTailB))
+    expect(hash(withTailA)).not.toBe(hash(withTailB))
     expect(hash(withTailA)).not.toBe(hash(head))
   })
 

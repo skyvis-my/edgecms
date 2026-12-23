@@ -24,7 +24,9 @@ describe('cdnPurgeService', () => {
         mockFetch as unknown as typeof fetch
       )
 
-      expect(result.success).toBe(true)
+      // R8 P1#4: unconfigured purge is honestly NOT success (MAIN parity).
+      expect(result.success).toBe(false)
+      expect(result.tagsPurged).toEqual([])
       expect(mockFetch).not.toHaveBeenCalled()
     })
 

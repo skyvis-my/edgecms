@@ -48,12 +48,19 @@ describe('SignUpForm', () => {
     vi.clearAllMocks()
     mockSignUpEmail.mockResolvedValue({ error: null })
     mockRefreshSessionAfterLogin.mockResolvedValue({ data: null, error: null })
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ success: true, data: { slug: 'acme' } }), {
+    // Route by URL: the provision call first fetches a CSRF token.
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input).includes('/csrf')) {
+        return new Response(
+          JSON.stringify({ success: true, data: { csrfToken: 'test-csrf-token' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+      return new Response(JSON.stringify({ success: true, data: { slug: 'acme' } }), {
         status: 201,
         headers: { 'content-type': 'application/json' },
       })
-    )
+    })
     localStorage.clear()
   })
 
@@ -89,6 +96,7 @@ describe('SignUpForm', () => {
     await waitFor(() => {
       expect(globalThis.fetch).toHaveBeenCalledWith('/api/bootstrap/provision-tenant', {
         method: 'POST',
+        headers: { 'x-csrf-token': 'test-csrf-token' },
         credentials: 'include',
       })
     })

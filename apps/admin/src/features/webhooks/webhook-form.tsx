@@ -29,12 +29,18 @@ const EVENT_TYPES: { value: WebhookEventType; label: string }[] = [
   { value: 'entry.published', label: 'Entry Published' },
   { value: 'entry.unpublished', label: 'Entry Unpublished' },
   { value: 'entry.scheduled', label: 'Entry Scheduled' },
+  { value: 'entry.schedule_cancelled', label: 'Entry Schedule Cancelled' },
   { value: 'relation.linked', label: 'Relation Linked' },
   { value: 'relation.unlinked', label: 'Relation Unlinked' },
   { value: 'collection.created', label: 'Collection Created' },
   { value: 'collection.updated', label: 'Collection Updated' },
   { value: 'collection.deleted', label: 'Collection Deleted' },
   { value: 'entry.bulk_updated', label: 'Entry Bulk Updated' },
+  { value: 'tenant.created', label: 'Tenant Created' },
+  { value: 'tenant.activated', label: 'Tenant Activated' },
+  { value: 'tenant.suspended', label: 'Tenant Suspended' },
+  { value: 'tenant.deleted', label: 'Tenant Deleted' },
+  { value: 'tenant.limit_reached', label: 'Tenant Limit Reached' },
 ]
 
 const webhookFormSchema = z.object({
@@ -47,7 +53,7 @@ const webhookFormSchema = z.object({
     })
   ),
   retryConfig: z.object({
-    maxRetries: z.number().int().min(1).max(5),
+    maxRetries: z.number().int().min(1).max(3),
     timeout: z.number().int().min(5000).max(60000),
   }),
   status: z.enum(['enabled', 'disabled']),
@@ -260,7 +266,12 @@ export function WebhookForm({ webhook, mode }: WebhookFormProps) {
         </CardHeader>
         <CardContent className='space-y-4'>
           <div className='grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3'>
-            {EVENT_TYPES.map((event) => (
+            {
+              // tenant.* lifecycle events are global-superadmin-only on the
+              // server (validateEvents); never offer them in tenant scope.
+              EVENT_TYPES.filter(
+                (event) => !tenantSlug || !event.value.startsWith('tenant.')
+              ).map((event) => (
               <div key={event.value} className='flex items-center space-x-2'>
                 <Checkbox
                   id={`event-${event.value}`}

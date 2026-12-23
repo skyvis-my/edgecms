@@ -11,6 +11,14 @@ mock.module('../../versioning/versioning.repository', () => ({
   },
 }))
 
+// R40 PE-23: rollback resolves the live collection to project+validate
+// the snapshot; default undefined preserves the pre-existing skip path.
+mock.module('../../collections/collections.repository', () => ({
+  collectionsRepository: {
+    findById: mock(async () => undefined),
+  },
+}))
+
 mock.module('../../commands/commands.repository', () => ({
   commandsRepository: {
     insertChangeLogEntries: mock(),
@@ -24,6 +32,7 @@ const { versioningService } = (await import(
 import type { Database } from '@/database/db'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import { versioningRepository } from '../../versioning/versioning.repository'
+import { collectionsRepository } from '../../collections/collections.repository'
 import { commandsRepository } from '../../commands/commands.repository'
 
 const mockRepo = versioningRepository as unknown as {
@@ -31,6 +40,10 @@ const mockRepo = versioningRepository as unknown as {
   findVersions: ReturnType<typeof mock>
   createVersion: ReturnType<typeof mock>
   updateEntry: ReturnType<typeof mock>
+}
+
+const mockCollectionsRepo = collectionsRepository as unknown as {
+  findById: ReturnType<typeof mock>
 }
 
 const mockCommandsRepo = commandsRepository as unknown as {
@@ -49,6 +62,8 @@ describe('versioningService', () => {
     })
 
     mockCommandsRepo.insertChangeLogEntries.mockResolvedValue(undefined)
+    mockCollectionsRepo.findById.mockClear()
+    mockCollectionsRepo.findById.mockResolvedValue(undefined)
 
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(
       'mock-uuid' as `${string}-${string}-${string}-${string}-${string}`
@@ -354,6 +369,30 @@ describe('versioningService', () => {
           tenantScope: 'tenant-abc',
         })
       )
+    })
+
+    // R40 PE-23 (MAIN parity): a snapshot taken before a field rename
+    // (old key only) must validate against the PROJECTED shape — the
+    // raw snapshot falsely fails the required-field check.
+    it('validates the projected snapshot when a field was renamed since the snapshot', async () => {
+      mockEntryVersions(
+        makeEntry({ id: 'entry1', version: 3, status: 'published', collectionId: 'col-1' }),
+        [makeVersion({ id: 'v1', entryId: 'entry1', version: 1, data: { old_title: 'Original' } })]
+      )
+      mockCollectionsRepo.findById.mockResolvedValue({
+        id: 'col-1',
+        fields: [{ name: 'title', type: 'text', required: true, renamedFrom: 'old_title' }],
+      })
+      mockRepo.createVersion.mockResolvedValue(
+        makeVersion({ id: 'mock-uuid', entryId: 'entry1', version: 4 })
+      )
+      mockRepo.updateEntry.mockResolvedValue(
+        makeEntry({ id: 'entry1', version: 4, data: { title: 'Original' } })
+      )
+
+      const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123')
+
+      expect(result.success).toBe(true)
     })
 
     it('does not write a changelog entry when rollback fails', async () => {

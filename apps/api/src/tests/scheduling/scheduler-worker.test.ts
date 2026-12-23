@@ -4,6 +4,9 @@ import type { Env } from '@/env'
 const mockSweepScheduleIntents = vi.fn()
 const mockRelayOutbox = vi.fn()
 const mockSweepR2GcOutbox = vi.fn()
+// R9 P1-11: the worker now runs assetsService.gcSoftDeleted (which
+// enqueues + sweeps internally) instead of the bare outbox sweep.
+const mockGcSoftDeleted = vi.fn()
 const mockBuildMessagesForEvent = vi.fn().mockResolvedValue([])
 
 vi.mock('@/scheduling/schedule-intents.repository', () => ({
@@ -20,6 +23,10 @@ vi.mock('@/webhooks/queue-producer', () => ({
 
 vi.mock('@/assets/r2-gc.repository', () => ({
   sweepR2GcOutbox: mockSweepR2GcOutbox,
+}))
+
+vi.mock('@/assets/assets.service', () => ({
+  assetsService: { gcSoftDeleted: mockGcSoftDeleted },
 }))
 
 vi.mock('drizzle-orm/d1', () => ({
@@ -105,7 +112,9 @@ describe('scheduler worker', () => {
     expect(mockRelayOutbox).toHaveBeenCalledWith(
       expect.anything(),
       mockEnv.WEBHOOK_QUEUE,
-      expect.any(Function)
+      expect.any(Function),
+      // R18 P2-29 (MAIN parity): cron relay passes limit/stale window.
+      { limit: 50, staleOnlyMs: 60_000 }
     )
 
     const resolver = mockRelayOutbox.mock.calls[0]?.[2]
@@ -115,7 +124,7 @@ describe('scheduler worker', () => {
   })
 
   it('executes R2 GC sweep when MEDIA is bound', async () => {
-    mockSweepR2GcOutbox.mockResolvedValueOnce({ deleted: 5, failed: 0 })
+    mockGcSoftDeleted.mockResolvedValueOnce({ deletedIds: ['a1'], r2Failures: [] })
 
     const controller = {
       cron: '*/1 * * * *',
@@ -129,9 +138,13 @@ describe('scheduler worker', () => {
 
     await schedulerWorker.scheduled(controller, mockEnv)
 
-    expect(mockSweepR2GcOutbox).toHaveBeenCalledWith(
+    // R16 P32: cron passes worker env + defer for CDN purge/vector teardown.
+    expect(mockGcSoftDeleted).toHaveBeenCalledWith(
       expect.anything(),
-      mockEnv.MEDIA
+      mockEnv.MEDIA,
+      { limit: 50 },
+      mockEnv,
+      undefined
     )
   })
 
@@ -156,12 +169,12 @@ describe('scheduler worker', () => {
     await schedulerWorker.scheduled(controller, mockEnv)
 
     expect(mockRelayOutbox).not.toHaveBeenCalled()
-    expect(mockSweepR2GcOutbox).not.toHaveBeenCalled()
+    expect(mockGcSoftDeleted).not.toHaveBeenCalled()
   })
 
   it('handles outbox relay and R2 GC failures gracefully without throwing', async () => {
     mockRelayOutbox.mockRejectedValueOnce(new Error('Queue unavailable'))
-    mockSweepR2GcOutbox.mockRejectedValueOnce(new Error('R2 unavailable'))
+    mockGcSoftDeleted.mockRejectedValueOnce(new Error('R2 unavailable'))
 
     const controller = {
       cron: '*/1 * * * *',

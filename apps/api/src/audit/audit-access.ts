@@ -1,6 +1,7 @@
 import { createDb, type Database } from '@/database/db'
 import type { Env } from '@/env'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import { usersRepository } from '@/users/users.repository'
 import type { TenantContext } from '@/tenants/tenant-context'
 import { verifyTenantMembership } from '@/tenants/tenant-context'
 import { AUDIT_GLOBAL_SCOPE } from './audit-chain'
@@ -37,7 +38,12 @@ export async function resolveAuditScopeAccess(input: {
   if (!user?.id) {
     return { allowed: false, status: 401, code: 'UNAUTHORIZED', message: 'Authentication required' }
   }
-  const superAdmin = isSuperAdminUser(user, workerEnv)
+  const superAdmin =
+    (hasSuperAdminRole(user.role) &&
+      hasSuperAdminRole(
+        await usersRepository.findRoleById(db, user.id).catch(() => undefined)
+      )) ||
+    isSuperAdminUser({ ...user, role: undefined }, workerEnv)
 
   if (!tenantCtx?.tenant) {
     return superAdmin

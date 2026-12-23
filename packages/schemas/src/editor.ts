@@ -105,3 +105,5 @@ export function createDefaultSectionBlock(
       }
   }
 }
+
+export * from './editor-fields'

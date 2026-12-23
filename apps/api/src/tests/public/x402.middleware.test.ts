@@ -72,6 +72,23 @@ describe('HTTP 402 / x402 Agent Micropayments Protocol Adapter (C-16)', () => {
       expect(verification.reason).toBe('resource_mismatch')
     })
 
+    // R40 PE-1 (P0): the free challenge macaroon must not replay as payment.
+    it('refuses the challenge macaroon itself as a settlement (no free replay)', async () => {
+      const challenge = await createL402Challenge(TEST_SECRET, '/api/public/data')
+      const verification = await verifyL402Token(TEST_SECRET, challenge.macaroon, '/api/public/data')
+      expect(verification.valid).toBe(false)
+      expect(verification.settled).toBe(false)
+      expect(verification.reason).toBe('not_settlement_token')
+    })
+
+    it('accepts a settlement-typed token for its bound resource', async () => {
+      const token = await createSettlementToken(TEST_SECRET, 'chal-123', '/api/public/data')
+      const verification = await verifyL402Token(TEST_SECRET, token, '/api/public/data')
+      expect(verification.valid).toBe(true)
+      expect(verification.settled).toBe(true)
+      expect(verification.challengeId).toBe('chal-123')
+    })
+
     it('does not trust a bare preimage token (no KV settlement cache reads)', async () => {
       // Nothing ever writes `x402:settled:*`; the KV pre-check was removed.
       const verification = await verifyL402Token(TEST_SECRET, 'preimage-xyz', '/api/public/data')
@@ -162,6 +179,37 @@ describe('HTTP 402 / x402 Agent Micropayments Protocol Adapter (C-16)', () => {
       expect(response).toBeNull() // Proceed to route handler
       expect(ctx.set.headers['X-402-Settled']).toBe('true')
       expect(ctx.set.headers['X-402-Receipt']).toBe('chal-paid-1')
+    })
+    it('burns the settlement token after first use when KV is present (R41 PE-1)', async () => {
+      const store = new Map<string, string>()
+      const kv = {
+        get: async (key: string) => store.get(key) ?? null,
+        put: async (key: string, value: string) => {
+          store.set(key, value)
+        },
+      } as any
+      const token = await createSettlementToken(TEST_SECRET, 'chal-replay-1', '/api/public/premium-posts')
+      const makeCtx = () =>
+        ({
+          request: new Request('http://localhost/api/public/premium-posts', {
+            headers: { Authorization: `L402 ${token}` },
+          }),
+          set: { headers: {} },
+        }) as any
+
+      const first = await handleX402Gate(makeCtx(), {
+        secret: TEST_SECRET,
+        collectionSlug: 'premium-posts',
+        kv,
+      })
+      expect(first).toBeNull()
+
+      const second = await handleX402Gate(makeCtx(), {
+        secret: TEST_SECRET,
+        collectionSlug: 'premium-posts',
+        kv,
+      })
+      expect(second?.status).toBe(402)
     })
   })
 

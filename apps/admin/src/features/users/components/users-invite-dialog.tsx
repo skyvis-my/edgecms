@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { MailPlus, Send } from 'lucide-react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -24,7 +25,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { useAddTenantUser, type TenantUserRole } from '@/features/tenants/api'
+import { useCreateSignupInvite, type TenantUserRole } from '@/features/tenants/api'
 import { roles, type UserRoleOption } from '../data/data'
 
 const formSchema = z.object({
@@ -50,7 +51,9 @@ export function UsersInviteDialog({
   roleOptions = roles,
   tenantSlug,
 }: UserInviteDialogProps) {
-  const addUser = useAddTenantUser()
+  const createInvite = useCreateSignupInvite()
+  // R35 P2-9: single-use path shown when clipboard copy fails.
+  const [createdPath, setCreatedPath] = useState<string | null>(null)
   const form = useForm<UserInviteForm>({
     resolver: zodResolver(formSchema),
     defaultValues: { email: '', role: '', desc: '' },
@@ -63,13 +66,40 @@ export function UsersInviteDialog({
     }
 
     try {
-      await addUser.mutateAsync({
-        slug: tenantSlug,
-        input: { userId: values.email, role: values.role as TenantUserRole },
+      const result = await createInvite.mutateAsync({
+        email: values.email,
+        tenantSlug,
+        tenantRole: values.role as TenantUserRole,
       })
-      toast.success(`Invited ${values.email}`)
-    } catch {
-      toast.error('Failed to invite user')
+      // R35 P2-9: track clipboard success honestly — on failure keep the
+      // dialog open and show the single-use path instead of discarding it
+      // behind a false "copied" toast.
+      let copyFailed = false
+      if (!result.emailed) {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          try {
+            await navigator.clipboard.writeText(result.signUpPath)
+          } catch {
+            copyFailed = true
+          }
+        } else {
+          copyFailed = true
+        }
+      }
+      if (!result.emailed && copyFailed) {
+        setCreatedPath(result.signUpPath)
+        toast.success(
+          `Invite created for ${values.email} — copy the sign-up path before closing`
+        )
+        return
+      }
+      toast.success(
+        result.emailed
+          ? `Invite emailed to ${values.email}`
+          : `Invite created for ${values.email} — sign-up path copied`
+      )
+    } catch (error) {
+      toast.error(error instanceof Error && error.message ? error.message : 'Failed to invite user')
       return
     }
     form.reset()
@@ -151,11 +181,28 @@ export function UsersInviteDialog({
             />
           </form>
         </Form>
+        {createdPath ? (
+          <div className='space-y-2 rounded-md border p-3 text-sm'>
+            <p className='font-medium'>Sign-up path (single use — copy it now):</p>
+            <code className='block break-all'>{createdPath}</code>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => {
+                if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(createdPath).catch(() => undefined)
+                }
+              }}
+            >
+              Copy path
+            </Button>
+          </div>
+        ) : null}
         <DialogFooter className='gap-y-2'>
           <DialogClose asChild>
             <Button variant='outline'>Cancel</Button>
           </DialogClose>
-          <Button type='submit' form='user-invite-form' disabled={addUser.isPending}>
+          <Button type='submit' form='user-invite-form' disabled={createInvite.isPending}>
             Invite <Send />
           </Button>
         </DialogFooter>

@@ -29,6 +29,7 @@ vi.mock('./api', () => ({
   useDeleteWebhook: vi.fn(),
   useTestWebhook: vi.fn(),
   useWebhookDeliveries: vi.fn(),
+  useRedriveDeadDeliveries: vi.fn(() => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false })),
   webhooksKeys: {
     all: ['webhooks'],
     detail: (id: string) => ['webhooks', id],

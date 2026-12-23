@@ -103,7 +103,17 @@ export async function createL402Challenge(
   const ttl = options.ttlSeconds ?? DEFAULT_TTL_SECONDS
   const expiresAt = Date.now() + ttl * 1000
 
-  const payload = JSON.stringify({ id: challengeId, res: resource, p: price, c: currency, exp: expiresAt })
+  // R40 PE-1 (P0): challenge macaroons carry typ so verify can refuse them —
+  // previously any validly-signed payload settled, so the FREE challenge
+  // returned in every 402 response replayed as payment. (MAIN parity.)
+  const payload = JSON.stringify({
+    id: challengeId,
+    res: resource,
+    p: price,
+    c: currency,
+    exp: expiresAt,
+    typ: 'x402-challenge',
+  })
   const payloadB64 = toBase64Url(x402Encoder.encode(payload))
   const sig = await signString(secret, payloadB64)
   const macaroon = `${payloadB64}.${sig}`
@@ -130,6 +140,8 @@ export async function createSettlementToken(
     cid: challengeId,
     res: resource,
     settledAt: Date.now(),
+    exp: Date.now() + DEFAULT_TTL_SECONDS * 1000,
+    typ: 'x402-settlement',
   })
   const payloadB64 = toBase64Url(x402Encoder.encode(payload))
   const sig = await signString(secret, payloadB64)
@@ -170,21 +182,52 @@ export async function verifyL402Token(
   try {
     const rawJson = x402Decoder.decode(fromBase64Url(payloadB64))
     const data = JSON.parse(rawJson)
-    return evaluateTokenClaims(data, expectedResource)
+    const result = evaluateTokenClaims(data, expectedResource)
+    // R41 PE-1: settlement tokens are single-use. First presentation burns
+    // the token in KV (when available) for the token TTL; replays are
+    // refused. KV failures degrade to crypto-only verification (the
+    // signature+typ+exp+res checks in evaluateTokenClaims still rule).
+    if (result.valid && result.settled && kv) {
+      try {
+        const consumeKey = `x402:consumed:${await signString(secret, cleanToken)}`
+        // R42 PE-149: KV offers no CAS, so two simultaneous presentations
+        // of one settlement can both read absent and both settle
+        // (concurrent-replay window). Sequential replay is closed;
+        // closing the race needs a D1/DO single-use store. Accepted
+        // residual — see HANDOFF round-42.
+        const alreadyUsed = await kv.get(consumeKey)
+        if (alreadyUsed) {
+          return { valid: false, settled: false, reason: 'token_replayed' }
+        }
+        await kv.put(consumeKey, '1', { expirationTtl: DEFAULT_TTL_SECONDS })
+      } catch {
+        // degrade to crypto-only verification
+      }
+    }
+    return result
   } catch {
     return { valid: false, settled: false, reason: 'payload_parse_error' }
   }
 }
 
 function evaluateTokenClaims(
-  data: { exp?: unknown; res?: unknown; cid?: string; id?: string },
+  data: { typ?: unknown; exp?: unknown; res?: unknown; cid?: string; id?: string },
   expectedResource: string
 ): VerificationResult {
-  if (data.exp && typeof data.exp === 'number' && Date.now() > data.exp) {
+  // R40 PE-1/PE-2 (MAIN parity): only settlement-typed tokens settle.
+  // Challenge macaroons (free, in every 402) and cross-protocol tokens
+  // sharing the HMAC secret (preview/asset tokens) are refused.
+  if (data.typ !== 'x402-settlement') {
+    return { valid: false, settled: false, reason: 'not_settlement_token' }
+  }
+
+  // Expiration is mandatory on settlements (minted with exp above).
+  if (typeof data.exp !== 'number' || Date.now() > data.exp) {
     return { valid: false, settled: false, reason: 'token_expired' }
   }
 
-  if (data.res && expectedResource && data.res !== expectedResource) {
+  // Resource binding is mandatory: a res-less payload must never settle.
+  if (typeof data.res !== 'string' || !data.res || (expectedResource && data.res !== expectedResource)) {
     return { valid: false, settled: false, reason: 'resource_mismatch' }
   }
 

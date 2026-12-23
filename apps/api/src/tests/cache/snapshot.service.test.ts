@@ -233,6 +233,8 @@ describe('snapshotService', () => {
         depth: 3,
       })
 
+      // R4 P2: include-target is now a visibility predicate (MAIN parity),
+      // not the boolean publishedOnly flag.
       expect(mockResolver.populateMany).toHaveBeenCalledWith(
         db,
         [entry],
@@ -241,8 +243,17 @@ describe('snapshotService', () => {
         3,
         new Set(),
         undefined,
-        true
+        expect.any(Function),
+        // R27 P2: public populate budget threaded through the snapshot path.
+        expect.objectContaining({ maxStatements: 250, maxRows: 25_000 })
       )
+      const includeTarget = (mockResolver.populateMany.mock.calls[0] as unknown[])[7] as (
+        e: { status: string; publishAt?: string | null; unpublishAt?: string | null }
+      ) => boolean
+      expect(includeTarget(entry)).toBe(true)
+      expect(
+        includeTarget({ ...entry, status: 'draft' } as typeof entry)
+      ).toBe(false)
     })
 
     it('excludes published entry when unpublishAt has passed', async () => {
@@ -396,9 +407,10 @@ describe('snapshotService', () => {
         'locale:en',
       ])
 
-      // Insert-or-ignore only — no DELETE rewrite of identical rows.
-      expect(mockDelete).not.toHaveBeenCalled()
-      expect(mockInsert).toHaveBeenCalled()
+      // R20 P2-21: DELETE+INSERT refreshes createdAt on every re-store
+      // so hot tags cannot age past the 24h sweep while still in use.
+      expect(mockDelete).toHaveBeenCalledTimes(1)
+      expect(mockInsert).toHaveBeenCalledTimes(1)
       randomUuidSpy.mockRestore()
     })
 

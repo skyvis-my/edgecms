@@ -1,4 +1,4 @@
-import { like } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import { ftsService } from '@/search/fts.service'
 import { assetsRepository } from '@/assets/assets.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
@@ -115,8 +115,13 @@ async function entrySearchCitations(
           (e) => [e.id, e]
         )
       )
+      // R41 PE-8: per-locale FTS rows can repeat an entry across
+      // locales — dedupe citations by entry id (best rank first).
+      const seenCitationIds = new Set<string>()
       return hits
         .flatMap((h) => {
+          if (seenCitationIds.has(h.entryId)) return []
+          seenCitationIds.add(h.entryId)
           const entry = byId.get(h.entryId)
           return entry && (!collectionId || entry.collectionId === collectionId) ? [entry] : []
         })
@@ -130,7 +135,10 @@ async function entrySearchCitations(
     collectionId,
     perPage: limit,
     skipCount: true,
-    extraConditions: query ? [like(entries.data, `%${query.replace(/[%_]/g, '\\$&')}%`)] : [],
+    // R28 P3 (A80): ESCAPE clause so the backslash-escaped %/_ are literal.
+    extraConditions: query
+      ? [sql`${entries.data} LIKE ${`%${query.replace(/[%_\\]/g, '\\$&')}%`} ESCAPE '\\'`]
+      : [],
   })
   return rows.rows
     .slice(0, limit)

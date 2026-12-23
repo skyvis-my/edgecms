@@ -263,6 +263,18 @@ describe('publicService', () => {
       expect(response.headers.get('Content-Type')).toBe('image/webp')
     })
 
+    // R40 PE-29: crop/cover without both dims is a malformed transform.
+    it('rejects cover transform without height with 400', async () => {
+      stubVariant({ key: 'assets/a1/variants/md.webp', contentType: 'image/webp' })
+
+      const result = await fetchVariant({ transform: { width: 800, fit: 'cover' } })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.status).toBe(400)
+      }
+    })
+
     it('strips format extension from variant param (e.g. md.webp -> md)', async () => {
       stubVariant({ key: 'assets/a1/variants/md.webp', contentType: 'image/webp' })
 

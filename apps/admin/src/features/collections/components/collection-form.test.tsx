@@ -39,6 +39,8 @@ vi.mock('@/features/tenants/api', () => ({
 }))
 
 vi.mock('../api/collections-api', () => ({
+  // R41 PE-89: field-editor imports useCollections for the target picker.
+  useCollections: () => ({ data: [{ id: 'col-authors', name: 'Authors' }] }),
   FIELD_TYPES: [
     'text',
     'richtext',
@@ -359,12 +361,26 @@ describe('FieldEditor', () => {
       />
     )
 
-    await user.type(view.getByLabelText('Target Collection ID'), 'authors')
+    // R41 PE-89: relation target is a collection Select, not a UUID input.
+    // (fireEvent pointerDown: jsdom pointer-events checks reject the
+    // user-event click on the trigger's placeholder span; jsdom also lacks
+    // pointer-capture APIs Radix calls, so stub them for this interaction.)
+    if (!('hasPointerCapture' in HTMLElement.prototype)) {
+      HTMLElement.prototype.hasPointerCapture = () => false
+      HTMLElement.prototype.setPointerCapture = () => {}
+      HTMLElement.prototype.releasePointerCapture = () => {}
+    }
+    const targetTrigger = view.getByText('Select target collection').closest('button')
+    if (!targetTrigger) throw new Error('target collection trigger not found')
+    fireEvent.pointerDown(targetTrigger, { pointerId: 1 })
+    fireEvent.mouseUp(targetTrigger)
+    fireEvent.click(targetTrigger)
+    fireEvent.click(await view.findByRole('option', { name: 'Authors' }))
     await user.click(view.getByRole('button', { name: 'Add Subfield' }))
 
     await waitFor(() => {
       const fields = JSON.parse(view.getByTestId('fields-json').textContent ?? '[]')
-      expect(fields[0].options.targetCollectionId).toBe('authors')
+      expect(fields[0].options.targetCollectionId).toBe('col-authors')
       expect(fields[1].options.itemFields).toHaveLength(2)
       expect(fields[1].options.itemFields[1]).toEqual({
         name: '',

@@ -100,7 +100,13 @@ function isMeaningfulScalarValue(field: FieldDefinition, value: unknown): boolea
   if (field.type === 'boolean') return typeof value === 'boolean'
   if (field.type === 'number') return isFiniteNumber(value)
   if (field.type === 'json') return true
-  if (field.type === 'array') return isPlainObjectValue(value)
+  if (field.type === 'array') {
+    // Items of a flat array field: scalars are meaningful when present.
+    if (typeof value === 'string') return value.trim().length > 0
+    if (typeof value === 'number') return Number.isFinite(value)
+    if (typeof value === 'boolean') return true
+    return isPlainObjectValue(value) && Object.keys(value as Record<string, unknown>).length > 0
+  }
   if (field.type === 'relation') return isMeaningfulRelationValue(field, value)
   if (field.type === 'media') return isMeaningfulMediaValue(value)
   if (field.type === 'select') return isMeaningfulSelectValue(field, value)
@@ -124,11 +130,39 @@ function buildScalarFieldSchema(field: FieldDefinition): z.ZodTypeAny {
     case 'text':
     case 'richtext':
     case 'markdown':
-    case 'email':
-    case 'url':
-    case 'slug':
-    case 'color':
       return z.string()
+    case 'email':
+      // PE-277: mirror server formats (field-validation) client-side for
+      // non-empty values; emptiness stays with the required refine.
+      return z
+        .string()
+        .refine((v) => v === '' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), {
+          message: `${field.name} must be a valid email address`,
+        })
+    case 'url':
+      return z.string().refine(
+        (v) => {
+          if (v === '') return true
+          try {
+            const u = new URL(v)
+            return u.protocol === 'http:' || u.protocol === 'https:'
+          } catch {
+            return false
+          }
+        },
+        { message: `${field.name} must be a valid URL` }
+      )
+    case 'color':
+      return z.string().refine(
+        (v) => v === '' || /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(v),
+        { message: `${field.name} must be a valid hex color` }
+      )
+    case 'slug':
+      // R40 PE-38: mirror the API slug pattern client-side (empty string
+      // stays valid here; the required refine below owns emptiness).
+      return z
+        .string()
+        .regex(/^([a-z0-9]+(?:-[a-z0-9]+)*)?$/, `${field.name} must be a valid slug`)
     case 'select':
       if (isSelectMultiple(field)) {
         return z.array(z.string())
@@ -207,7 +241,9 @@ function buildArrayItemShape(
 
 function wrapArraySchema(field: FieldDefinition, schema: z.ZodTypeAny): z.ZodTypeAny {
   const itemFields = getArrayItemFields(field)
-  if (itemFields.length === 0) return z.array(schema)
+  // No itemFields: scalar schema for type 'array' is already
+  // z.array(z.unknown()) — wrapping again demanded array-of-arrays.
+  if (itemFields.length === 0) return schema
   return z.array(z.object(buildArrayItemShape(field, itemFields)))
 }
 

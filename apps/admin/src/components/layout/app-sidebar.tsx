@@ -78,7 +78,7 @@ export function AppSidebar() {
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
       <SidebarHeader>
-        <TenantSwitcher />
+        <TenantSwitcher user={routeUser} />
 
         {/* Replace <TenantSwitcher /> with the following <AppTitle />
          /* if you want to use the normal app title instead of tenant switcher dropdown */}

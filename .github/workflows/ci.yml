@@ -134,6 +134,31 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # PE-239 (MAIN/SAAS parity): run the release readiness gate on PRs,
+  # manual dispatches, and main pushes so deploy-config drift (incl. the
+  # resolved cf build artifact's cron set) is caught BEFORE merge instead
+  # of silently shipping on deploy. publish-packages.yml runs the library
+  # scope as its own publish gate; this job covers the deploy scope.
+  release-readiness:
+    name: Release readiness
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.2"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check release readiness
+        run: bun run check:release
+
   build:
     name: Build
     runs-on: ubuntu-latest

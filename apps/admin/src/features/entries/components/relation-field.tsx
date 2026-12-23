@@ -85,18 +85,28 @@ export function RelationField({
   }
 
   const selectOneToOne = async (targetEntryId: string) => {
+    // R7 P1 (MAIN parity): snapshot pre-edit state for rollback; the
+    // unlink loop used to sit OUTSIDE the try, so a failing unlink threw
+    // unhandled with the UI already switched and old links destroyed.
+    const prevIds = localEntryIds
+    const prevValue = value
     setLocalEntryIds([targetEntryId])
     onChange(targetEntryId)
 
-    if (!entryId) return
+    // R12 P1-7: localizable relations sync from entry data on save.
+    if (!entryId || field.localizable) return
 
-    await unlinkExistingRelations(entryId)
     try {
+      await unlinkExistingRelations(entryId)
       await linkRelation(entryId, targetEntryId, 0)
       toast.success('Relation updated')
     } catch (error) {
-      logger.error('Failed to link relation:', error)
-      toast.error('Failed to update relation')
+      logger.error('Failed to replace relation:', error)
+      setLocalEntryIds(prevIds)
+      onChange(prevValue)
+      toast.error(
+        'Relation change was not saved. Some links may have changed on the server; the list shows the saved state.'
+      )
     }
   }
 
@@ -106,17 +116,24 @@ export function RelationField({
       return
     }
 
+    // R7 P1 (MAIN parity): roll back the optimistic addition on failure
+    // instead of keeping a phantom id the server never stored.
+    const prevIds = localEntryIds
+    const prevValue = value
     const newIds = [...localEntryIds, targetEntryId]
     setLocalEntryIds(newIds)
     onChange(newIds)
 
-    if (!entryId) return
+    // R12 P1-7: localizable relations sync from entry data on save.
+    if (!entryId || field.localizable) return
 
     try {
       await linkRelation(entryId, targetEntryId, localEntryIds.length)
       toast.success('Relation added')
     } catch (error) {
       logger.error('Failed to link relation:', error)
+      setLocalEntryIds(prevIds)
+      onChange(prevValue)
       toast.error('Failed to add relation')
     }
   }
@@ -130,24 +147,38 @@ export function RelationField({
   }
 
   const handleUnlink = async (targetEntryId: string) => {
+    const prevIds = localEntryIds
+    const prevValue = value
     const newIds = localEntryIds.filter((id) => id !== targetEntryId)
     setLocalEntryIds(newIds)
     onChange(relationType === 'one-to-one' ? '' : newIds)
 
-    if (entryId) {
+    if (entryId && !field.localizable) {
       try {
         await unlinkRelation(entryId, targetEntryId)
         toast.success('Relation removed')
       } catch (error) {
         logger.error('Failed to unlink relation:', error)
+        setLocalEntryIds(prevIds)
+        onChange(prevValue)
         toast.error('Failed to remove relation')
       }
     }
   }
 
   const handleReorder = async (entryIds: string[]) => {
-    if (!entryId) return
+    // R12 P1-7: localizable relations sync from entry data on save — never
+    // fire instant unlink/link for them (rows mirror the locale union).
+    if (!entryId || field.localizable) {
+      if (entryId) {
+        setLocalEntryIds(entryIds)
+        onChange(entryIds)
+      }
+      return
+    }
 
+    const prevIds = localEntryIds
+    const prevValue = value
     setLocalEntryIds(entryIds)
     onChange(entryIds)
 
@@ -159,8 +190,14 @@ export function RelationField({
       }
       toast.success('Order updated')
     } catch (error) {
+      // R7 P1 (MAIN parity): a mid-loop failure can leave partial rows /
+      // sortOrders on the server — restore the UI to the pre-edit state.
       logger.error('Failed to reorder relations:', error)
-      toast.error('Failed to update order')
+      setLocalEntryIds(prevIds)
+      onChange(prevValue)
+      toast.error(
+        'Reorder was not saved. Some links may have changed on the server; the list shows the saved state.'
+      )
     }
   }
 
@@ -173,7 +210,7 @@ export function RelationField({
         onSelect={handleSelect}
       />
 
-      {entryId ? (
+      {entryId && !field.localizable ? (
         <RelatedEntriesDisplay
           relations={existingRelations}
           onUnlink={handleUnlink}

@@ -56,8 +56,9 @@ export function buildImmutableNotModifiedResponse(cacheTag: string, etag: string
     status: 304,
     headers: {
       'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
       'CDN-Cache-Control': 'public, max-age=31536000',
-      'Vary': 'Accept',
+      'Vary': 'Origin, Accept, x-edgecms-raw-image',
       'Accept-Ranges': 'bytes',
       'Cache-Tag': cacheTag,
       ETag: etag,
@@ -90,8 +91,10 @@ export async function serveByteRangeRequest(params: {
       headers: {
         'Content-Range': `bytes */${total}`,
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'public, max-age=31536000, immutable',
-        'CDN-Cache-Control': 'public, max-age=31536000',
+        'Cache-Control': 'no-store',
+        'CDN-Cache-Control': 'no-store',
+        'Vary': 'Origin, Accept, x-edgecms-raw-image',
+      'X-Content-Type-Options': 'nosniff',
         'Cache-Tag': params.cacheTag,
         ...(params.etag ? { ETag: params.etag } : {}),
       },

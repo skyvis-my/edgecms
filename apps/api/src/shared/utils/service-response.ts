@@ -19,6 +19,9 @@ const DEFAULT_ERROR_STATUS_BY_CODE: Readonly<Record<string, number>> = {
   FORBIDDEN: 403,
   QUOTA_EXCEEDED: 402,
   RATE_LIMITED: 429,
+  // PE-279: MAIN parity — webhook cap identical request was 429 MAIN / 400 PUB.
+  LIMIT_EXCEEDED: 429,
+  CONFIG_ERROR: 500,
 }
 
 function resolveErrorStatus(

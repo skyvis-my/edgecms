@@ -630,9 +630,9 @@ describe('handleQueue', () => {
       expect(d2).toBeGreaterThanOrEqual(5)
       expect(d2).toBeLessThanOrEqual(20)
 
-      // attempts:2 => currentAttempt 3 exhausts the budget of 3 and
-      // dead-letters instead of requeueing (former 3rd backoff leg).
-      const mockMessage3 = queueMessage(message, { id: 'msg-retry-3', attempts: 2 })
+      // attempts:4 => currentAttempt 5 exhausts the aligned budget of 5 and
+      // dead-letters instead of requeueing.
+      const mockMessage3 = queueMessage(message, { id: 'msg-retry-3', attempts: 4 })
       await consume(mockMessage3)
       expectAckedWithoutRetry(mockMessage3)
     })
@@ -648,7 +648,7 @@ describe('handleQueue', () => {
             timestamp: '2026-01-01T00:00:00.000Z',
           }),
         }),
-        { id: 'msg-dead-1', attempts: 4 /* currentAttempt becomes 5 (>= maxRetries) */ }
+        { id: 'msg-dead-1', attempts: 5 /* currentAttempt 5 (>= maxRetries 5) */ }
       )
 
       await consume(mockMessage)

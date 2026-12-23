@@ -3,6 +3,9 @@ import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
 import { kvService } from './kv.service'
+import type { Env } from '@/env'
+import { incrementMetric } from '@/observability/metrics'
+import { cdnPurgeService } from './cdn-purge.service'
 import { snapshotService } from './snapshot.service'
 
 
@@ -64,21 +67,44 @@ function splitTuple(tuple: string): {
   return null
 }
 
+/**
+ * Folded into `failedKeys` when the purge-index read stopped on its cap
+ * (MAIN parity): consumers checking only `failedKeys.length` then still
+ * refuse to certify a partial purge.
+ */
+export const PURGE_INDEX_TRUNCATED_MARKER = '__purge_index_truncated__'
+
+export interface InvalidateByTagsResult {
+  invalidatedKeys: string[]
+  failedKeys: string[]
+  /** True when the purge-index read was capped (known-partial fan-out). */
+  truncated: boolean
+}
+
 export async function invalidateByTags(
   db: Database,
   kv: KVNamespace,
   tags: string[]
-): Promise<{ invalidatedKeys: string[]; failedKeys: string[] }> {
+): Promise<InvalidateByTagsResult> {
   if (tags.length === 0) {
-    return { invalidatedKeys: [], failedKeys: [] }
+    return { invalidatedKeys: [], failedKeys: [], truncated: false }
   }
 
-  const affectedKeysList =
-    typeof snapshotService.getSnapshotKeysByTags === 'function'
-      ? await snapshotService.getSnapshotKeysByTags(db, tags)
-      : (
-          await Promise.all(tags.map((tag) => snapshotService.getSnapshotKeysByTag(db, tag)))
-        ).flat()
+  // Ordered capability check (MAIN parity): partial test doubles that lack
+  // the overflow-reporting getter yield `truncated: false` by construction.
+  let affectedKeysList: string[]
+  let truncated = false
+  if (typeof snapshotService.getSnapshotKeysForPurge === 'function') {
+    const purgeRead = await snapshotService.getSnapshotKeysForPurge(db, tags)
+    affectedKeysList = purgeRead.keys
+    truncated = purgeRead.truncated
+  } else if (typeof snapshotService.getSnapshotKeysByTags === 'function') {
+    affectedKeysList = await snapshotService.getSnapshotKeysByTags(db, tags)
+  } else {
+    affectedKeysList = (
+      await Promise.all(tags.map((tag) => snapshotService.getSnapshotKeysByTag(db, tag)))
+    ).flat()
+  }
   const affectedKeys = new Set<string>(affectedKeysList)
 
   const tuples = new Set<string>()
@@ -96,13 +122,20 @@ export async function invalidateByTags(
 
   const invalidatedKeys: string[] = []
   const failedKeys: string[] = []
-  await Promise.all(
-    [...tuples].map((tuple) =>
-      incrementTupleVersion(kv, tuple, affectedKeys, parsedKeyCache, invalidatedKeys, failedKeys)
+  // R32 P2 (KV-02): bounded concurrency 10 (MAIN parity).
+  const tupleList = [...tuples]
+  for (let tupleOffset = 0; tupleOffset < tupleList.length; tupleOffset += 10) {
+    await Promise.all(
+      tupleList
+        .slice(tupleOffset, tupleOffset + 10)
+        .map((tuple) =>
+          incrementTupleVersion(kv, tuple, affectedKeys, parsedKeyCache, invalidatedKeys, failedKeys)
+        )
     )
-  )
+  }
 
-  return { invalidatedKeys, failedKeys }
+  if (truncated) failedKeys.push(PURGE_INDEX_TRUNCATED_MARKER)
+  return { invalidatedKeys, failedKeys, truncated }
 }
 
 async function incrementTupleVersion(
@@ -249,9 +282,10 @@ async function addCollectionTags(
   if (col.id) {
     tags.add(`collection:${col.id}`)
   }
-  if (col.slug) {
-    tags.add(`collection:${col.slug}`)
-  }
+  // R14 P1-20: the unscoped slug tag is not emitted — `collection:<slug>`
+  // is shared by every tenant with that slug, so one tenant's purge
+  // evicted another's snapshots. The tenant-scoped slug tag below and
+  // the id tag above carry invalidation instead.
   if (resolvedTenantId) {
     if (col.id) {
       tags.add(`t:${resolvedTenantId}:c:${col.id}`)
@@ -304,4 +338,102 @@ export async function extractCacheTagsFromCommand(
 
   addEntryTags(tags, resolvedTenantId, payload.entryId)
   return [...tags]
+}
+
+export interface CollectionCacheDestroyResult {
+  invalidatedKeys: string[]
+  tagRowsRemoved: number
+  cdnPurge: string
+  reason?: string
+  purgeIndexTruncated?: boolean
+}
+
+/**
+ * R12 P1-9 (MAIN parity): tear down a deleted collection's public snapshots.
+ * Bumps every version counter via invalidateByTags and purges both edge tag
+ * forms. The fork purge index has no teardown helper, so cache_tags rows are
+ * left for the periodic sweep; the version bumps already make the payloads
+ * unreachable. Never throws into the mutation it follows.
+ */
+export async function destroyCollectionCache(params: {
+  db: Database
+  kv?: KVNamespace
+  env?: Partial<Env>
+  collectionId: string
+  collectionSlug: string
+  tenantScope?: string | null
+}): Promise<CollectionCacheDestroyResult> {
+  const { db, kv, env, collectionId, collectionSlug } = params
+  const mirrorTags = [`collection:${collectionId}`]
+  let invalidatedKeys: string[] = []
+  let reason: string | undefined
+  let purgeIndexTruncated = false
+
+  if (!kv) {
+    incrementMetric('collection_cache_destroy_skipped_total', { reason: 'missing_kv_binding' })
+    logger.warn('collection_cache_destroy_skipped', {
+      reason: 'missing_kv_binding',
+      collectionId,
+      collectionSlug,
+      detail: 'no KV binding: stale snapshots stay reachable until their TTL on this tenant',
+    })
+    reason = 'missing_kv_binding'
+  } else {
+    try {
+      const result = await invalidateByTags(db, kv, mirrorTags)
+      invalidatedKeys = result.invalidatedKeys
+      purgeIndexTruncated = result.truncated
+      if (result.truncated && !reason) reason = 'purge_index_truncated'
+    } catch (err) {
+      reason = 'kv_invalidate_failed'
+      incrementMetric('collection_cache_destroy_skipped_total', { reason })
+      logger.error('collection_cache_destroy_failed', {
+        collectionId,
+        collectionSlug,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  let cdnPurge = 'not_attempted'
+  if (env) {
+    try {
+      // R14 P1-20: no unscoped slug edge tag (cross-tenant eviction);
+      // the id mirrorTag is the purge unit.
+      const result = await cdnPurgeService.purgeCloudflareCacheTags(env, [...mirrorTags])
+      cdnPurge = result.success ? 'purged' : 'failed'
+      if (!result.success) {
+        logger.warn('cdn_purge_skipped', {
+          path: 'collection_destroy',
+          collectionSlug,
+          error: result.error ?? 'purge_not_completed',
+          detail: 'edge cache still holds the deleted collection until TTL',
+        })
+      }
+    } catch (err) {
+      cdnPurge = 'failed'
+      logger.error('cdn_purge_error', {
+        path: 'collection_destroy',
+        collectionSlug,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  if (invalidatedKeys.length > 0) {
+    logger.info('collection_cache_destroyed', {
+      collectionSlug,
+      invalidatedKeys: invalidatedKeys.length,
+      cdnPurge,
+      purgeIndexTruncated,
+    })
+  }
+
+  return {
+    invalidatedKeys,
+    tagRowsRemoved: 0,
+    cdnPurge,
+    ...(reason ? { reason } : {}),
+    ...(purgeIndexTruncated ? { purgeIndexTruncated } : {}),
+  }
 }

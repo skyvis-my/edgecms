@@ -174,7 +174,7 @@ describe('createAuth', () => {
     }
 
     expect(config.session?.cookieCache?.enabled).toBe(true)
-    expect(config.session?.cookieCache?.maxAge).toBe(300)
+    expect(config.session?.cookieCache?.maxAge).toBe(60)
   })
 
   it('clears active auth cache on __resetAuthCacheForTests()', async () => {

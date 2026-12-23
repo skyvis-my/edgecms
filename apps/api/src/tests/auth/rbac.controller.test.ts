@@ -13,6 +13,13 @@ vi.mock('cloudflare:workers', () => ({
   env: { DB: {} },
 }))
 
+// R13 P2: the role gate verifies the claimed global role with a fresh read.
+vi.mock('@/users/users.repository', () => ({
+  usersRepository: {
+    findRoleById: vi.fn(async () => 'admin'),
+  },
+}))
+
 vi.mock('@/database/db', () => ({
   createDb: () => ({}),
 }))

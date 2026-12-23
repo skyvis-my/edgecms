@@ -37,6 +37,8 @@ vi.mock('@/scheduling/schedule-intents.repository', () => ({
 vi.mock('@/observability/logger', () => ({
   logger: {
     error: vi.fn(),
+    warn: vi.fn(),
+    info: vi.fn(),
   },
 }))
 

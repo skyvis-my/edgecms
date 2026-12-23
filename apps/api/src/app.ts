@@ -3,6 +3,7 @@ import { openapi } from '@elysia/openapi'
 import { Elysia } from 'elysia'
 import { warmPublicCache } from '@/cache/cache-warming'
 import { betterAuthPlugin, handleBetterAuth } from '@/auth/auth.middleware'
+import { getConfiguredSocialProviders } from '@/auth/social-providers'
 import {
   ACCESS_TOKEN_DEFAULT_TTL_SECONDS,
   createAccessToken,
@@ -11,7 +12,7 @@ import {
   getAuthRevision,
   getPermissionRevision,
 } from '@/auth/auth-revision'
-import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
+import { isPrivilegedRoleClaim, resolveActorSessionDetails, resolveTenantMembershipForActor } from '@/auth/rbac'
 import {
   createSignedCsrfToken,
   formatCsrfCookieHeader,
@@ -36,6 +37,20 @@ import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
 import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { createDb } from '@/database/db'
+function hasAuthCredentials(request: Request): boolean {
+  return request.headers.has('authorization') || request.headers.has('cookie')
+}
+
+async function isAuthenticatedRequest(request: Request): Promise<boolean> {
+  if (!hasAuthCredentials(request)) return false
+  try {
+    const actor = await resolveActorSessionDetails(request)
+    return Boolean(actor.actorId)
+  } catch {
+    return false
+  }
+}
+
 import type { Env } from '@/env'
 import { buildHealthStatus } from '@/health'
 import {
@@ -59,7 +74,7 @@ import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-norma
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
 import { tenantsService } from '@/tenants/tenants.service'
 import { applyTenantPathAliases } from '@/tenants/tenant-path-normalizer'
-import { createTenantsController } from '@/tenants/tenants.controller'
+import { createTenantsController, myTenantsController } from '@/tenants/tenants.controller'
 import { type HostPolicies, resolveHostPolicies } from '@/host/host-policies'
 import { createTenantEventPublisher } from '@/host/tenant-events'
 import { invitesController } from '@/invites/invites.controller'
@@ -69,6 +84,9 @@ import { usersRepository } from '@/users/users.repository'
 import { API_VERSION } from '@/version'
 import {
   buildHstsHeader,
+  buildSafeAdminCorsAllowedOrigins,
+  buildSafeHstsHeader,
+  buildSafePublicCorsAllowedOrigins,
   normalizeConfiguredOrigin,
   adminCorsDefaultOrigins,
   parseCorsAllowedOrigins,
@@ -99,15 +117,9 @@ export {
 
 const typedStartupEnv = (env as Partial<Env> | undefined) ?? {}
 
-export const startupAdminCorsAllowedOrigins = parseCorsAllowedOrigins(
-  typedStartupEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? typedStartupEnv.CORS_ALLOWED_ORIGINS,
-  adminCorsDefaultOrigins(typedStartupEnv)
-)
-export const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
-  typedStartupEnv.PUBLIC_CORS_ALLOWED_ORIGINS,
-  []
-)
-export const startupHstsHeader = buildHstsHeader(typedStartupEnv)
+export const startupAdminCorsAllowedOrigins = buildSafeAdminCorsAllowedOrigins(typedStartupEnv)
+export const startupPublicCorsAllowedOrigins = buildSafePublicCorsAllowedOrigins(typedStartupEnv)
+export const startupHstsHeader = buildSafeHstsHeader(typedStartupEnv)
 
 export async function resolveAllowedCorsOrigin(request: Request, pathname: string): Promise<string | null> {
   return resolveAllowedCorsOriginBase(request, pathname, {
@@ -231,6 +243,10 @@ export const createApp = (options: CreateAppOptions = {}) => {
           })
         )
         .use(betterAuthPlugin)
+        .get('/api/auth/providers', () => {
+          // Public, credential-presence only (provider ids, never secrets).
+          return { providers: getConfiguredSocialProviders(env as Env) }
+        })
         .all('/api/auth', { parse: 'none' }, ({ request }) => handleBetterAuth(request))
         .all('/api/auth/*', { parse: 'none' }, ({ request }) => handleBetterAuth(request))
         .get('/api/csrf', async ({ request, set }) => {
@@ -271,7 +287,14 @@ export const createApp = (options: CreateAppOptions = {}) => {
             tid = tenantResult.data.id
             tsl = tenantResult.data.slug
             tenantRequiresMfa = tenantResult.data.requireMfa === true
-            trl = await resolveTenantRoleForActor(typedEnv.DB, actor.actorId, tsl)
+            // R9 P1-07: stamp the raw permission role name (custom roles
+            // included); membership absence is still a hard 403.
+            const membership = await resolveTenantMembershipForActor(
+              typedEnv.DB,
+              actor.actorId,
+              tsl
+            )
+            trl = membership?.permissionRoleName
             if (!trl) {
               set.status = 403
               return createErrorEnvelope('FORBIDDEN', 'Tenant membership required')
@@ -285,12 +308,29 @@ export const createApp = (options: CreateAppOptions = {}) => {
           }
 
           const mfaVerified = actor.mfaVerified === true
+          // R19 P1-02: fresh-verify privileged claims BEFORE the MFA
+          // gate — a promoted editor (fresh super-admin) must not skip
+          // MFA, and a demoted super-admin must not be MFA-blocked (or
+          // sa-stamped) on a stale cookie-cache claim. Claimed-but-
+          // unverified fails closed to viewer-equivalent inputs.
+          const sessionClaimsPrivileged =
+            isPrivilegedRoleClaim(actor.actorUserRoleRaw) ||
+            isPrivilegedRoleClaim(actor.actorSessionRoleRaw)
+          const freshMintRole = sessionClaimsPrivileged
+            ? await usersRepository
+                .findRoleById(createDb(typedEnv.DB), actor.actorId)
+                .catch(() => undefined)
+            : undefined
           const superAdminMissingMfa = isSuperAdminMissingMfa(
             {
               email: actor.actorEmail,
               emailVerified: actor.actorEmailVerified === true,
-              userRole: actor.actorUserRoleRaw,
-              sessionRole: actor.actorSessionRoleRaw,
+              userRole: sessionClaimsPrivileged
+                ? (freshMintRole ?? 'viewer')
+                : actor.actorUserRoleRaw,
+              sessionRole: sessionClaimsPrivileged
+                ? (freshMintRole ?? 'viewer')
+                : actor.actorSessionRoleRaw,
               mfaVerified,
             },
             typedEnv
@@ -312,9 +352,11 @@ export const createApp = (options: CreateAppOptions = {}) => {
               pv,
               email: actor.actorEmail,
               emailVerified: actor.actorEmailVerified === true,
+              // R10 P2-04: claimed-but-unverified fails closed.
               sa:
-                hasSuperAdminRole(actor.actorSessionRoleRaw) ||
-                hasSuperAdminRole(actor.actorUserRoleRaw),
+                freshMintRole !== undefined
+                  ? hasSuperAdminRole(freshMintRole)
+                  : false,
               mfa: actor.mfaVerified === true,
             },
             typedEnv.JWT_HS256_SECRET,
@@ -337,6 +379,7 @@ export const createApp = (options: CreateAppOptions = {}) => {
         })
 
         .use(scopedTenantsController)
+        .use(myTenantsController)
         .use(invitesController)
 
         .use(privacyController)
@@ -353,15 +396,19 @@ export const createApp = (options: CreateAppOptions = {}) => {
         .get('/api', async () => buildHealthStatus())
         .get('/api/health', async () => buildHealthStatus())
         .get('/api/health/live', () => ({ status: 'ok' as const }))
-        .get('/api/bootstrap/status', async ({ set }: { set: { status?: number | string } }) => {
+        .get('/api/bootstrap/status', async ({ request, set }: { request: Request; set: { status?: number | string } }) => {
           const typedEnv = env as Env
           try {
             const db = createDb(typedEnv.DB)
-            const userCount = await usersRepository.countAll(db)
-
+            // R35 P3-J: userCount only for authenticated callers (MAIN
+            // parity); anonymous callers get the onboarding boolean only.
+            if (await isAuthenticatedRequest(request)) {
+              const userCount = await usersRepository.countAll(db)
+              return { needsOnboarding: userCount === 0, userCount }
+            }
             return {
-              needsOnboarding: userCount === 0,
-              userCount,
+              needsOnboarding: !(await usersRepository.hasAnyUser(db)),
+              userCount: undefined as number | undefined,
             }
           } catch (err) {
             // A failed probe is NOT evidence of an empty instance. This used to
@@ -468,7 +515,6 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
   // Default OFF: every isolate birth paid up to 150 collections of D1 reads
   // + KV puts for first-hit latency CDN + singleflight already absorb.
   if (targetEnv.EDGE_CACHE_WARMING !== '1') return
-  hasWarmedCache = true
   const hasWarmableBindings =
     !!targetEnv.CACHE &&
     typeof targetEnv.CACHE.get === 'function' &&
@@ -487,6 +533,10 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
     return
   }
 
+  // R24 P3-09: mark warmed only once usable (MAIN parity) — setting it
+  // before the bindings check permanently disarmed warming for isolates
+  // that merely lacked bindings on first touch.
+  hasWarmedCache = true
   const promise = warmPublicCache({
     db: createDb(targetEnv.DB),
     kv: targetEnv.CACHE,

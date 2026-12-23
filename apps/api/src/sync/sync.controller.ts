@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { executeCommand } from '@/commands/engine'
+import { getCommandExecutionCtx } from '@/commands/commands.controller'
 import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
 import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
@@ -17,6 +18,7 @@ import type { Database } from '@/database/db'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
+import { resolveIdempotencyKey } from '@/shared/utils/idempotency-key'
 
 const MAX_PUSH_COMMANDS = 100
 const SSE_HEARTBEAT_MS = 25000
@@ -261,14 +263,18 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
           payload: t.Record(t.String(), t.Unknown()),
           actor: t.Optional(
             t.Object({
-              userId: t.String(),
+              // R31 P1 (Admin-F1): userId optional — the admin builder sends
+              // { source: 'admin' } and the server stamps identity from the
+              // session; requiring userId 422-wedged every offline push.
+              userId: t.Optional(t.String()),
               source: t.String(),
             })
           ),
           timestamp: t.Optional(t.String()),
-          optimisticVersion: t.Optional(t.Number()),
+          optimisticVersion: t.Optional(t.Integer({ minimum: 1 })),
           dryRun: t.Optional(t.Boolean()),
           transactionId: t.Optional(t.String()),
+          previewReceipt: t.Optional(t.String()),
           // Client-owned replay guard (ticket 40): mirrors
           // `commandEnvelope.idempotencyKey` so push and POST /api/admin/commands
           // write the same shape of row into `processed_commands`. Bounded:
@@ -278,7 +284,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       ),
     }, { additionalProperties: false } ),
   }, async (elysiaCtx) => {
-    const { body, user, set, db, kv, tenantCtx } = elysiaCtx
+    const { body, user, set, db, kv, tenantCtx, workerEnv } = elysiaCtx
     const syncChannel = tenantCtx?.tenant.id ?? 'global'
     const { commands } = body
 
@@ -306,16 +312,44 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
         `Too many commands in one sync push. Max allowed: ${MAX_PUSH_COMMANDS}`
       )
     }
+
+    // R10 P2-14 (MAIN parity): nested transactions multiply caps
+    // (100 push x 100 subs) and abort mid-saga. Reject on this path.
+    const nestedTxIndex = commands.findIndex(
+      (command) => (command as { type?: unknown })?.type === 'transaction'
+    )
+    if (nestedTxIndex >= 0) {
+      set.status = 400
+      return createErrorEnvelope(
+        'VALIDATION_ERROR',
+        `Command at index ${nestedTxIndex} uses type 'transaction', which is not accepted on the sync push path. Send transactions to POST /api/admin/commands instead.`
+      )
+    }
   
+    // R19 P2-24 (MAIN parity): batch-level Idempotency-Key header,
+    // expanded per command by the service; a per-command body key wins.
+    const resolvedBatchKey = resolveIdempotencyKey({
+      headers: elysiaCtx.headers as Record<string, string | undefined>,
+      request: elysiaCtx.request,
+    })
+    if (resolvedBatchKey.error) {
+      set.status = 400
+      return createErrorEnvelope('VALIDATION_ERROR', resolvedBatchKey.error)
+    }
+    const batchIdempotencyKey = resolvedBatchKey.key
+
     const results = await executeSyncPushCommands({
       commands,
       userId: user.id,
       db,
       kv,
       syncChannel,
+      batchIdempotencyKey,
       actorTenantId: tenantCtx?.tenant.id,
       actorTenantRole,
       executeCommandFn: executeCommand,
+      env: workerEnv,
+      executionCtx: getCommandExecutionCtx(elysiaCtx),
     })
   
     incrementMetric('sync_push_total', {

@@ -3,12 +3,12 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import type { ArrayItemSubfield } from '@/features/entries/components/field-renderer-utils'
 import {
+  type ArrayItemSubfield,
   arrayValueAsText,
   buildArrayItemDefault,
   parseArrayValue,
-} from '@/features/entries/components/field-renderer-utils'
+} from '@edgecms/schemas/editor'
 import type { FieldTypeProps } from './types'
 
 type ArrayFieldProps = FieldTypeProps & {
@@ -118,9 +118,10 @@ function numberAsInputValue(raw: unknown) {
 }
 
 function dateAsInputValue(raw: unknown) {
-  return typeof raw === 'string'
-    ? new Date(raw).toISOString().slice(0, 16)
-    : ''
+  // PE-273: invalid stored dates render empty instead of throwing.
+  if (typeof raw !== 'string') return ''
+  const parsed = new Date(raw)
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString().slice(0, 16) : ''
 }
 
 function jsonAsInputValue(raw: unknown) {

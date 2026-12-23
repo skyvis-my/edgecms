@@ -6,12 +6,22 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { createDb } from '@/database/db'
 import type { Env } from '@/env'
 import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
+import { legalAcceptanceService } from './legal-acceptance.service'
 import { privacyService } from './privacy.service'
 
 type MutableHeaders = Record<string, string | string[]>
 
 const deletionBody = t.Object({
   confirm: t.Literal('DELETE'),
+})
+
+const legalAcceptanceBody = t.Object({
+  document: t.Union([
+    t.Literal('terms_of_service'),
+    t.Literal('privacy_policy'),
+    t.Literal('dpa'),
+  ]),
+  version: t.String({ minLength: 1, maxLength: 64 }),
 })
 
 const SESSION_COOKIES = [
@@ -51,6 +61,28 @@ export const privacyController = new Elysia()
     )
     set.headers['cache-control'] = 'no-store'
     return toServiceResponse(set, result)
+  })
+  .post(
+    '/api/me/legal-acceptance',
+    { auth: true, body: legalAcceptanceBody },
+    async ({ user, body, request, set }) => {
+      const typedEnv = workerEnv()
+      const result = await legalAcceptanceService.record(createDb(typedEnv.DB), {
+        userId: user.id,
+        document: body.document,
+        version: body.version,
+        ipAddress: request.headers.get('cf-connecting-ip'),
+        userAgent: request.headers.get('user-agent'),
+      })
+      set.headers['cache-control'] = 'no-store'
+      return toServiceResponse(set, result)
+    }
+  )
+  .get('/api/me/legal-acceptances', { auth: true }, async ({ user, set }) => {
+    const typedEnv = workerEnv()
+    const items = await legalAcceptanceService.listForUser(createDb(typedEnv.DB), user.id)
+    set.headers['cache-control'] = 'no-store'
+    return { success: true as const, data: { items } }
   })
   .post('/api/me/data-deletion', { auth: true, body: deletionBody }, async ({ user, set }) => {
     const typedEnv = workerEnv()

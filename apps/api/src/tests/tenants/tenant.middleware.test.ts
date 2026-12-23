@@ -18,6 +18,13 @@ mock.module('@/database/db', () => ({
 const mockFindBySlug = vi.fn()
 const mockFindTenantUser = vi.fn()
 
+// R17 P1-03: SA role claims fresh-verified; fixture users really are SA in D1.
+mock.module('@/users/users.repository', () => ({
+  usersRepository: {
+    findRoleById: vi.fn(async () => 'superadmin'),
+  },
+}))
+
 mock.module('../../tenants/tenants.repository', () => ({
   tenantsRepository: {
     findBySlug: mockFindBySlug,

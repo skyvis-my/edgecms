@@ -13,6 +13,22 @@ type SessionResult = {
 }
 
 let inMemorySessionCache: SessionDataShape | null = null
+let inMemorySessionCachedAtMs = 0
+let requestVersion = 0
+
+/**
+ * Maximum age of the in-memory cache before revalidation. The cache
+ * previously lived until session expiry (7 days), so role changes,
+ * revocations, and membership edits were invisible until expiry.
+ * 60s keeps the cache useful for burst reads while bounding staleness;
+ * explicit forceRefresh (login/logout/tenant switch) bypasses it.
+ * (Ported from MAIN cohesion sweep 2026-12-15.)
+ */
+export const SESSION_CACHE_MAX_AGE_MS = 60_000
+
+function isCacheFresh(now = Date.now()): boolean {
+  return inMemorySessionCachedAtMs > 0 && now - inMemorySessionCachedAtMs < SESSION_CACHE_MAX_AGE_MS
+}
 
 function isSessionDataShape(value: unknown): value is SessionDataShape {
   if (!value || typeof value !== 'object') return false
@@ -54,16 +70,19 @@ function isExpired(session: SessionDataShape, now = Date.now()) {
   return expiresAtMs <= now
 }
 
-function readCachedSession(): SessionDataShape | null {
+export function readCachedSession(): SessionDataShape | null {
   return inMemorySessionCache
 }
 
 export function writeCachedSession(session: SessionDataShape) {
   inMemorySessionCache = session
+  inMemorySessionCachedAtMs = Date.now()
 }
 
 export function clearCachedSession() {
+  requestVersion++
   inMemorySessionCache = null
+  inMemorySessionCachedAtMs = 0
 }
 
 export async function getSessionWithLocalCache(
@@ -74,12 +93,14 @@ export async function getSessionWithLocalCache(
 
   if (!forceRefresh) {
     const cached = readCachedSession()
-    if (cached && !isExpired(cached)) {
+    if (cached && !isExpired(cached) && isCacheFresh()) {
       return { data: cached, error: null }
     }
   }
 
+  const version = ++requestVersion
   const result = await fetchSession()
+  if (version !== requestVersion) return { data: readCachedSession(), error: null }
   const normalizedSession = isSessionDataShape(result.data) ? result.data : null
 
   if (normalizedSession && !isExpired(normalizedSession)) {

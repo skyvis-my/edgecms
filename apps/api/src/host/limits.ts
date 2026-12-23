@@ -178,6 +178,17 @@ export function createLimitEnforcer(options: LimitEnforcerOptions = {}): LimitEn
           tenantId: input.tenant?.id,
           error: err instanceof Error ? err.message : String(err),
         })
+        // R37 P2-15: a throwing limits check must not silently allow
+        // unlimited writes — deny tenant-scoped checks fail-closed.
+        if (input.tenant?.id) {
+          return toLimitExceeded(input.dimension, {
+            allowed: false,
+            limit: 0,
+            used: 0,
+            period: new Date().toISOString().slice(0, 10),
+            message: 'Quota check unavailable; write denied',
+          })
+        }
         return null
       }
       if (!denial) return null

@@ -18,7 +18,8 @@ type DataTableRowActionsProps = {
 }
 
 export function DataTableRowActions({ row }: DataTableRowActionsProps) {
-  const { setOpen, setCurrentRow } = useUsers()
+  const { setOpen, setCurrentRow, tenantScoped } = useUsers()
+  if (!tenantScoped) return null
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>

@@ -1,5 +1,3 @@
-const ENTRIES_MARKER_LIMIT = 25
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object'
 }
@@ -16,7 +14,7 @@ function listEntryMarker(item: unknown): string {
 }
 
 function entriesMarker(entries: unknown[], total: unknown): string {
-  const itemKeys = entries.slice(0, ENTRIES_MARKER_LIMIT).map(listEntryMarker).join(',')
+  const itemKeys = entries.map(listEntryMarker).join(',')
   return `${total ?? entries.length}:${itemKeys}`
 }
 
@@ -29,16 +27,21 @@ function jsonMarker(record: Record<string, unknown>): string {
 }
 
 function objectMarker(record: Record<string, unknown>): string {
-  if (typeof record.generatedAt === 'string') {
-    return record.generatedAt
-  }
+  // R42 PE-175: never short-circuit on generatedAt — it is regenerated
+  // per request, so the ETag would differ even for identical content
+  // and conditional GETs could never 304.
+  // PE-248: a populate-truncated (degraded) payload must not share an
+  // ETag with the complete one — a 304 would keep the degraded body.
+  const truncSuffix = record.populateTruncated === true ? ':truncated' : ''
   if (isRecord(record.entry)) {
-    return entryMarker(record.entry)
+    return entryMarker(record.entry) + truncSuffix
   }
   if (Array.isArray(record.entries)) {
-    return entriesMarker(record.entries, record.total)
+    return entriesMarker(record.entries, record.total) + truncSuffix
   }
-  return jsonMarker(record)
+  if (Array.isArray(record)) return jsonMarker(record)
+  const { generatedAt: _generatedAt, ...rest } = record
+  return jsonMarker(rest)
 }
 
 function payloadMarker(payload: unknown): string {

@@ -260,6 +260,7 @@ describe('EventBus', () => {
       'entry.published',
       'entry.unpublished',
       'entry.scheduled',
+      'entry.schedule_cancelled',
       'entry.bulk_updated',
       'relation.linked',
       'relation.unlinked',

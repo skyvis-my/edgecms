@@ -39,15 +39,29 @@ export default defineConfig((ctx) => {
 							maxBatchSize: 10,
 							maxBatchTimeout: 5,
 							maxRetries: 5,
+							maxConcurrency: 10, // PE-280: mirror wrangler.toml max_concurrency
 							name: "edgecms-webhook-queue-staging",
 							deadLetterQueue: "edgecms-webhook-dlq-staging",
-						}),
+							}),
+							// DLQ consumer (same Worker): persists platform-routed exhausted messages
+							// to dead_deliveries for admin redrive (dead-letter-consumer.ts). No
+							// deadLetterQueue of its own — a DLQ-of-DLQ would loop (MAIN parity).
+							triggers.queue({
+								maxBatchSize: 10,
+								maxBatchTimeout: 5,
+								maxRetries: 5,
+								maxConcurrency: 5, // PE-280: mirror wrangler.toml max_concurrency
+								name: "edgecms-webhook-dlq-staging",
+							}),
+						// CMS sweeps (intent/outbox/media-GC/cache-tags/retention/AI purge)
+						// delegate to scheduler/worker.scheduled from main.ts.
+						triggers.scheduled({ schedule: "*/5 * * * *" }),
 					],
 					env: {
 						ENVIRONMENT: bindings.text("staging"),
 						DB: bindings.d1({
 							name: "edgecms-db-staging",
-							id: "STAGING_D1_DATABASE_ID",
+							id: "STAGING_DATABASE_ID",
 						}),
 						CACHE: bindings.kv({
 							id: "STAGING_KV_NAMESPACE_ID",
@@ -93,15 +107,27 @@ export default defineConfig((ctx) => {
 							maxBatchSize: 10,
 							maxBatchTimeout: 5,
 							maxRetries: 5,
+							maxConcurrency: 10, // PE-280: mirror wrangler.toml max_concurrency
 							name: "edgecms-webhook-queue-production",
 							deadLetterQueue: "edgecms-webhook-dlq-production",
-						}),
+							}),
+							// DLQ consumer (same Worker): persists platform-routed exhausted messages
+							// to dead_deliveries for admin redrive (dead-letter-consumer.ts). No
+							// deadLetterQueue of its own — a DLQ-of-DLQ would loop (MAIN parity).
+							triggers.queue({
+								maxBatchSize: 10,
+								maxBatchTimeout: 5,
+								maxRetries: 5,
+								maxConcurrency: 5, // PE-280: mirror wrangler.toml max_concurrency
+								name: "edgecms-webhook-dlq-production",
+							}),
+						triggers.scheduled({ schedule: "*/5 * * * *" }),
 					],
 					env: {
 						ENVIRONMENT: bindings.text("production"),
 						DB: bindings.d1({
 							name: "edgecms-db-production",
-							id: "PRODUCTION_D1_DATABASE_ID",
+							id: "PRODUCTION_DATABASE_ID",
 						}),
 						CACHE: bindings.kv({
 							id: "PRODUCTION_KV_NAMESPACE_ID",
@@ -146,12 +172,26 @@ export default defineConfig((ctx) => {
 							maxBatchSize: 10,
 							maxBatchTimeout: 5,
 							maxRetries: 5,
+							maxConcurrency: 10, // PE-280: mirror wrangler.toml max_concurrency
 							name: "edgecms-webhook-queue",
 							deadLetterQueue: "edgecms-webhook-dlq",
-						}),
+							}),
+							// DLQ consumer (same Worker): persists platform-routed exhausted messages
+							// to dead_deliveries for admin redrive (dead-letter-consumer.ts). No
+							// deadLetterQueue of its own — a DLQ-of-DLQ would loop (MAIN parity).
+							triggers.queue({
+								maxBatchSize: 10,
+								maxBatchTimeout: 5,
+								maxRetries: 5,
+								maxConcurrency: 5, // PE-280: mirror wrangler.toml max_concurrency
+								name: "edgecms-webhook-dlq",
+							}),
+						triggers.scheduled({ schedule: "*/5 * * * *" }),
 					],
 					env: {
-						ENVIRONMENT: bindings.text("development"),
+						// R28 P2 (A25): fail-closed default — a generated app must not boot in
+// signup-opening 'development' mode unless a dev script opts in.
+ENVIRONMENT: bindings.text("production"),
 						DB: bindings.d1({
 							name: "edgecms-db",
 							id: "LOCAL_DATABASE_ID",

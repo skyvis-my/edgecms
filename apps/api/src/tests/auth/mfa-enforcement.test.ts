@@ -32,7 +32,7 @@ const rbacServiceMock = {
 mock.module('@/auth/rbac.service', () => rbacServiceMock)
 mock.module('../../auth/rbac.service', () => rbacServiceMock)
 mock.module('@/users/users.repository', () => ({
-  usersRepository: { findRoleById: vi.fn(async () => undefined), findFirstUserId: vi.fn() },
+  usersRepository: { findRoleById: vi.fn(async () => 'superadmin'), findFirstUserId: vi.fn() },
 }))
 
 const cacheBuster = Date.now()

@@ -662,12 +662,13 @@ it('rejects create status archived (draft -> archived is not a legal transition)
         expect(result.data.version).toBe(2)
       }
 
+      // R13 P1-1: the snapshot describes the written row (version 2).
       expect(mockEntriesRepo.createVersion).toHaveBeenCalledWith(
         db,
         expect.objectContaining({
           entryId: 'e1',
-          version: 1,
-          data: existing.data,
+          version: 2,
+          data: updated.data,
         })
       )
 

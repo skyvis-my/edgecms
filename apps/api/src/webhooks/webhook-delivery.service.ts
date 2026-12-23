@@ -1,20 +1,31 @@
 export type WebhookHeaderMap = Record<string, string>
 
+/** Hard ceiling for the exponential component of the retry delay (MAIN parity). */
+export const MAX_BACKOFF_DELAY_SECONDS = 900
+/** Hard ceiling for a receiver-supplied Retry-After floor (MAIN parity). */
+export const MAX_RETRY_AFTER_SECONDS = 3600
+
+/**
+ * Exponential retry delay with uniform jitter in [baseSeconds/2, cap]
+ * (SAAS parity; caps mirror MAIN calculateBackoffDelay): the cap grows
+ * baseSeconds * 3^(attempt-1), bounded by maxSeconds. A receiver-supplied
+ * Retry-After (delta-seconds) floors the delay AFTER jitter, itself
+ * capped at 3600s, so jitter can never undershoot the receiver's shed
+ * request.
+ */
 export function calculateJitteredBackoffDelay(
   attempt: number,
   baseSeconds = 10,
-  maxSeconds = 300,
+  maxSeconds = MAX_BACKOFF_DELAY_SECONDS,
   retryAfterSeconds?: number
 ): number {
-  const cap = Math.min(maxSeconds, baseSeconds * 2 ** Math.max(0, attempt - 1))
+  const cap = Math.min(maxSeconds, baseSeconds * 3 ** Math.max(0, attempt - 1))
   const min = Math.max(1, Math.floor(baseSeconds / 2))
   const jittered = cap <= min ? min : Math.floor(Math.random() * (cap - min + 1)) + min
-  // A receiver-supplied Retry-After (delta-seconds) floors the delay, itself
-  // capped at 3600s, so throttling receivers are not hammered while shed.
   if (retryAfterSeconds === undefined || !Number.isFinite(retryAfterSeconds)) {
     return jittered
   }
-  return Math.max(jittered, Math.min(3600, Math.ceil(retryAfterSeconds)))
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(jittered, Math.ceil(retryAfterSeconds)))
 }
 
 const utf8Encoder = new TextEncoder()
@@ -22,18 +33,42 @@ const utf8Encoder = new TextEncoder()
 // Key cache (mirrors auth/jwt.ts): importKey per signature dominated the
 // delivery hot path.
 const hmacKeyCache = new Map<string, Promise<CryptoKey>>()
+// Bounded (R38 P3, MAIN parity): an unbounded secret-keyed cache retains
+// every secret ever signed for the isolate lifetime (incl. rotated/deleted
+// ones) and would cache a rejected importKey forever. Cap with
+// oldest-first eviction and delete-on-reject.
+const HMAC_KEY_CACHE_MAX = 128
+
+function cacheHmacKey(
+  cache: Map<string, Promise<CryptoKey>>,
+  key: string,
+  promise: Promise<CryptoKey>
+): Promise<CryptoKey> {
+  if (cache.size >= HMAC_KEY_CACHE_MAX) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, promise)
+  promise.catch(() => {
+    if (cache.get(key) === promise) cache.delete(key)
+  })
+  return promise
+}
 
 function getCachedHmacKey(secret: string): Promise<CryptoKey> {
   let cached = hmacKeyCache.get(secret)
   if (!cached) {
-    cached = crypto.subtle.importKey(
-      'raw',
-      utf8Encoder.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign']
+    cached = cacheHmacKey(
+      hmacKeyCache,
+      secret,
+      crypto.subtle.importKey(
+        'raw',
+        utf8Encoder.encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' },
+        false,
+        ['sign']
+      )
     )
-    hmacKeyCache.set(secret, cached)
   }
   return cached
 }

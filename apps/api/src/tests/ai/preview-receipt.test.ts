@@ -207,7 +207,7 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
             {
               toolCallId: 'call-1',
               toolName: 'createEntry',
-              args: { collectionId: 'posts', data: { title: 'Post A' } },
+              input: { collectionId: 'posts', data: { title: 'Post A' } },
             },
           ],
           toolResults: [],
@@ -247,7 +247,7 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
             {
               toolCallId: 'call-2',
               toolName: 'createEntry',
-              args: { collectionId: 'posts', data: { title: 'Post B (DRIFT)' } },
+              input: { collectionId: 'posts', data: { title: 'Post B (DRIFT)' } },
             },
           ],
           toolResults: [],
@@ -270,6 +270,7 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
 
     const executionResult = await executeGeneratedCommands({
       previewReceipt: receiptId,
+      dryRun: false,
       userId: 'author-1',
       env: mockEnv,
       db: mockDb,
@@ -444,6 +445,7 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
 
     const run1 = await executeGeneratedCommands({
       previewReceipt: receipt.receiptId,
+      dryRun: false,
       userId: 'u-exec',
       env: mockEnv,
       db: mockDb,
@@ -454,6 +456,7 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
     expect(
       executeGeneratedCommands({
         previewReceipt: receipt.receiptId,
+        dryRun: false,
         userId: 'u-exec',
         env: mockEnv,
         db: mockDb,
@@ -490,6 +493,7 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
 
     const run = await executeGeneratedCommands({
       previewReceipt: receipt.receiptId,
+      dryRun: false,
       userId: 'u-multi',
       env: mockEnv,
       db: mockDb,

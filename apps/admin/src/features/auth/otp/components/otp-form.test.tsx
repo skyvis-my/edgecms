@@ -78,7 +78,7 @@ describe('OtpForm', () => {
   })
 
   it('only redirects to same-origin paths', async () => {
-    const { safeRedirectPath } = await import(`./otp-form`)
+    const { safeRedirectPath } = await import(`@/lib/safe-redirect-path`)
     expect(safeRedirectPath('/entries')).toBe('/entries')
     expect(safeRedirectPath('//evil.example')).toBe('/')
     expect(safeRedirectPath('https://evil.example')).toBe('/')

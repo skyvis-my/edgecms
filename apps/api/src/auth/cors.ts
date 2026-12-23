@@ -7,6 +7,7 @@ import { tenantsService } from '@/tenants/tenants.service'
 import { getCachedCorsOrigin } from '@/tenants/cors-cache'
 import { extractTenantSlug } from '@/tenants/tenant-path'
 import { normalizeTenantScopedPath } from '@/tenants/tenant-path-normalizer'
+import { logger } from '@/observability/logger'
 
 export type MutableHeaders = Record<string, string | number>
 export type CorsSurface = 'admin' | 'public' | 'none'
@@ -46,10 +47,52 @@ export function parseCorsAllowedOrigins(raw: string | undefined, defaults: strin
   return new Set(parsed.length > 0 ? parsed : defaults)
 }
 
+/** Boot-safe CORS allow-list builders (MAIN parity): a malformed env value
+ * must degrade to an empty allow-list with an error log, never throw at
+ * module scope and take the whole worker down (R31 P2-03). */
+export function buildSafeAdminCorsAllowedOrigins(config: Partial<Env>): Set<string> {
+  try {
+    return parseCorsAllowedOrigins(
+      config.ADMIN_CORS_ALLOWED_ORIGINS ?? config.CORS_ALLOWED_ORIGINS,
+      adminCorsDefaultOrigins(config)
+    )
+  } catch (err) {
+    logger.error('cors_admin_allow_list_invalid', {
+      error: err instanceof Error ? err.message : String(err),
+      fallback: 'empty allow-list',
+    })
+    return new Set<string>()
+  }
+}
+
+export function buildSafePublicCorsAllowedOrigins(config: Partial<Env>): Set<string> {
+  try {
+    return parseCorsAllowedOrigins(config.PUBLIC_CORS_ALLOWED_ORIGINS, [])
+  } catch (err) {
+    logger.error('cors_public_allow_list_invalid', {
+      error: err instanceof Error ? err.message : String(err),
+      fallback: 'empty allow-list',
+    })
+    return new Set<string>()
+  }
+}
+
+export function buildSafeHstsHeader(config: Partial<Env>): string | undefined {
+  try {
+    return buildHstsHeader(config)
+  } catch (err) {
+    logger.error('hsts_configuration_invalid', {
+      error: err instanceof Error ? err.message : String(err),
+      fallback: 'Strict-Transport-Security omitted',
+    })
+    return undefined
+  }
+}
+
 // fallow-ignore-next-line unused-export
 export const CORS_ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
 // fallow-ignore-next-line unused-export
-export const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
+export const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token,X-402-Require,X-402-Token'
 export const CORS_EXPOSED_HEADERS = 'x-d1-session'
 // fallow-ignore-next-line unused-export
 export const CORS_MAX_AGE_SECONDS = '86400'
@@ -74,14 +117,10 @@ export function adminCorsDefaultOrigins(config: Partial<Env>): string[] {
 
 const typedStartupEnv = (env as Partial<Env> | undefined) ?? {}
 
-const startupAdminCorsAllowedOrigins = parseCorsAllowedOrigins(
-  typedStartupEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? typedStartupEnv.CORS_ALLOWED_ORIGINS,
-  adminCorsDefaultOrigins(typedStartupEnv)
-)
-const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
-  typedStartupEnv.PUBLIC_CORS_ALLOWED_ORIGINS,
-  []
-)
+// R32 P2 (FORK-F1): boot-safe startup snapshots — the throwing parse here
+// defeated the R31 buildSafe* app startup (one typo origin bricked the worker).
+const startupAdminCorsAllowedOrigins = buildSafeAdminCorsAllowedOrigins(typedStartupEnv)
+const startupPublicCorsAllowedOrigins = buildSafePublicCorsAllowedOrigins(typedStartupEnv)
 
 const normalizeOriginCache = new Map<string, string>()
 const NORMALIZE_ORIGIN_CACHE_MAX = 500
@@ -225,14 +264,24 @@ export async function resolveAllowedCorsOrigin(
   return publicOrigins.has(normalizedOrigin) ? origin : null
 }
 
-export function setCorsHeaders(headers: MutableHeaders, origin: string): void {
+export function setCorsHeaders(
+  headers: MutableHeaders,
+  origin: string,
+  options?: { isPreflight?: boolean }
+): void {
   headers['Access-Control-Allow-Origin'] = origin
   headers['Access-Control-Allow-Credentials'] = 'true'
   headers['Access-Control-Allow-Methods'] = CORS_ALLOWED_METHODS
   headers['Access-Control-Allow-Headers'] = CORS_ALLOWED_HEADERS
   headers['Access-Control-Expose-Headers'] = CORS_EXPOSED_HEADERS
   headers['Access-Control-Max-Age'] = CORS_MAX_AGE_SECONDS
-  headers['Cache-Control'] = CORS_PREFLIGHT_CACHE_CONTROL
+  // R40 PE-3 (MAIN parity): the preflight cache lifetime must NEVER land
+  // on ordinary responses — handlers without their own Cache-Control
+  // inherited public,max-age=86400 with no Cookie/Auth in Vary, letting
+  // shared caches cross-serve personalized responses.
+  if (options?.isPreflight) {
+    headers['Cache-Control'] = CORS_PREFLIGHT_CACHE_CONTROL
+  }
   headers.Vary = 'Origin,Access-Control-Request-Method,Access-Control-Request-Headers'
 }
 

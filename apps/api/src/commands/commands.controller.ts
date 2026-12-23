@@ -15,11 +15,15 @@ import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
 import type { WaitUntilContext } from './deferred-work'
 import { getRequestPathname } from '@/shared/utils/request-url'
+import {
+  IDEMPOTENCY_KEY_MAX_LENGTH,
+  resolveIdempotencyKey,
+} from '@/shared/utils/idempotency-key'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 import { createCommandHostHooks, getCommandLimitError } from '@/host/command-hooks'
 import { getHostRuntime } from '@/host/host-context'
 
-function getCommandExecutionCtx(elysiaCtx: unknown): WaitUntilContext | undefined {
+export function getCommandExecutionCtx(elysiaCtx: unknown): WaitUntilContext | undefined {
   const waitUntil = (elysiaCtx as { waitUntil?: unknown }).waitUntil
   if (typeof waitUntil !== 'function') return undefined
   const fn = waitUntil as (promise: Promise<unknown>) => void
@@ -36,7 +40,12 @@ const COMMAND_ERROR_STATUS_MAP: Record<string, number> = {
   INVALID_TRANSITION: 400,
   INVALID_STATUS_TRANSITION: 400,
   INVALID_PREVIEW_RECEIPT: 400,
+  IDEMPOTENCY_CONFLICT: 409,
+  CONCURRENT_REQUEST: 409,
+  TRANSACTION_FAILED: 400,
+  BULK_UPDATE_FAILED: 400,
   UNAUTHORIZED: 403,
+  FORBIDDEN: 403,
 }
 
 export function initializeWebhookProducerIfNeeded(
@@ -77,13 +86,28 @@ interface CommandRequestContext {
   waitUntil?: unknown
 }
 
-function resolveIdempotencyKey(elysiaCtx: CommandRequestContext): string | undefined {
-  return (
-    elysiaCtx.headers['idempotency-key'] ||
-    elysiaCtx.request.headers.get('idempotency-key') ||
-    elysiaCtx.body.idempotencyKey ||
-    undefined
-  )
+
+/**
+ * R28 P2 (A10): on a receipt replay the parent is stamped source 'ai'
+ * (receipts bind that shape), but client-sent transaction subs still
+ * claim their staged channel ('admin'). The engine compares sub actors
+ * BEFORE receipt verification, so the replay died FORBIDDEN. Fold sub
+ * sources to 'ai' here (userIds untouched — a spoofed userId still
+ * fails identity comparison and hash verification).
+ */
+function withReceiptTransactionSource(payload: Record<string, unknown>): Record<string, unknown> {
+  if (!payload || typeof payload !== 'object') return payload
+  const commands = (payload as { commands?: unknown }).commands
+  if (!Array.isArray(commands)) return payload
+  return {
+    ...(payload as Record<string, unknown>),
+    commands: commands.map((sub) => {
+      if (!sub || typeof sub !== 'object') return sub
+      const actor = (sub as { actor?: unknown }).actor
+      if (!actor || typeof actor !== 'object') return sub
+      return { ...sub, actor: { ...actor, source: 'ai' } }
+    }),
+  }
 }
 
 function buildCommandEnvelope(
@@ -93,7 +117,10 @@ function buildCommandEnvelope(
 ): CommandEnvelope {
   return {
     type: body.type,
-    payload: body.payload,
+    payload:
+      body.previewReceipt && body.type === 'transaction'
+        ? withReceiptTransactionSource(body.payload)
+        : body.payload,
     actor: {
       userId,
       // Ticket 49 (W6-08 P1/P2, MAIN/SAAS parity): the HTTP boundary forces
@@ -101,8 +128,14 @@ function buildCommandEnvelope(
       // previously flowed into the engine untouched, letting any
       // authenticated caller pose as an internal source and bypass the
       // executor-role gate. The wire schema still accepts the field for
-      // compatibility; its value is ignored.
-      source: 'admin',
+      // compatibility; its value is ignored. The one exception is a
+      // previewReceipt replay: receipts bind actor.source='ai' in the
+      // hash, so stamping 'admin' made every reviewed AI execution fail
+      // verification (MAIN parity). Selecting 'ai' only with a receipt
+      // adds no forgery surface — userId is still the session user, the
+      // engine gates the 'ai' source, and the receipt gate rejects
+      // actorless 'ai' execution without a valid receipt.
+      source: body.previewReceipt ? 'ai' : 'admin',
     },
     optimisticVersion: body.optimisticVersion,
     // transactionId is engine-internal (transaction sub-command receipt
@@ -218,7 +251,15 @@ function buildCommandResponse(result: CommandResult) {
 
 async function handleCommandRequest(elysiaCtx: CommandRequestContext) {
   const { set } = elysiaCtx
-  const idempotencyKey = resolveIdempotencyKey(elysiaCtx)
+  // R12 P2 (MAIN parity): an over-long key must fail loudly instead of being
+  // dropped, which would leave the retry looking idempotent while executing
+  // keyless and duplicating side effects.
+  const resolvedKey = resolveIdempotencyKey(elysiaCtx, elysiaCtx.body.idempotencyKey)
+  if (resolvedKey.error) {
+    set.status = COMMAND_ERROR_STATUS_MAP.VALIDATION_ERROR
+    return createErrorEnvelope('VALIDATION_ERROR', resolvedKey.error)
+  }
+  const idempotencyKey = resolvedKey.key
   const envelope = buildCommandEnvelope(elysiaCtx.body, elysiaCtx.user.id, idempotencyKey)
   const actorTenantRole = await resolveRequestMembershipRole(
     elysiaCtx.db,
@@ -276,7 +317,10 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       ]),
       payload: t.Record(t.String(), t.Unknown()),
       actor: t.Object({
-        userId: t.String({ minLength: 1 }),
+        // R32 P1 (ADM-F1): userId optional (MAIN parity) — the admin builder
+        // sends { source: 'admin' } and the server stamps from the session;
+        // requiring it 422'd every online command POST from the admin UI.
+        userId: t.Optional(t.String({ minLength: 1 })),
         source: t.Union([
           t.Literal('admin'),
           t.Literal('ai'),
@@ -288,7 +332,9 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       transactionId: t.Optional(t.String({ minLength: 1 })),
       dryRun: t.Optional(t.Boolean()),
       previewReceipt: t.Optional(t.String({ minLength: 1 })),
-      idempotencyKey: t.Optional(t.String({ minLength: 1 })),
+      idempotencyKey: t.Optional(
+        t.String({ minLength: 1, maxLength: IDEMPOTENCY_KEY_MAX_LENGTH })
+      ),
       timestamp: t.String(),
     }, { additionalProperties: false } ),
   }, (elysiaCtx) => handleCommandRequest(elysiaCtx as unknown as CommandRequestContext))

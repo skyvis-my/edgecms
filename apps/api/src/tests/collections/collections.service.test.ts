@@ -5,6 +5,7 @@ import { expectNotFound, expectServiceFailure, expectValidationError } from '../
 mock.module('../../collections/collections.repository', () => ({
   collectionsRepository: {
     findAll: mock(),
+    findAllWithTruncation: mock(),
     findById: mock(),
     findBySlug: mock(),
     findSlugsByPrefix: mock(),
@@ -39,6 +40,7 @@ import { commandsRepository } from '../../commands/commands.repository'
 
 const mockRepo = collectionsRepository as unknown as {
   findAll: ReturnType<typeof mock>
+  findAllWithTruncation: ReturnType<typeof mock>
   findById: ReturnType<typeof mock>
   findBySlug: ReturnType<typeof mock>
   findSlugsByPrefix: ReturnType<typeof mock>
@@ -66,6 +68,11 @@ describe('collectionsService', () => {
 
     mockCommandsRepo.insertChangeLogEntries.mockResolvedValue(undefined)
     mockRepo.findAll.mockResolvedValue([])
+    // R13 P2: snapshot writer reads via findAllWithTruncation now.
+    mockRepo.findAllWithTruncation.mockImplementation(async () => ({
+      rows: await mockRepo.findAll(),
+      truncated: false,
+    }))
 
     mockFindLatestSnapshot.mockReset()
     mockCreateSnapshot.mockReset()
@@ -226,7 +233,92 @@ describe('collectionsService', () => {
       expect(mockRepo.create).not.toHaveBeenCalled()
     })
 
+    // R40 PE-25: incoherent field options must reject at save, not at
+    // every entry write afterwards.
+    it('rejects an invalid pattern option', async () => {
+      const result = await collectionsService.create(db, {
+        name: 'Blog Posts',
+        fields: [
+          {
+            name: 'title',
+            type: 'text',
+            required: true,
+            localizable: false,
+            options: { pattern: '[' },
+          },
+        ],
+      })
+
+      expectServiceFailure(result, 'VALIDATION_ERROR')
+      expect(mockRepo.create).not.toHaveBeenCalled()
+    })
+
+    it('rejects inverted numeric bounds', async () => {
+      const result = await collectionsService.create(db, {
+        name: 'Blog Posts',
+        fields: [
+          {
+            name: 'score',
+            type: 'number',
+            required: true,
+            localizable: false,
+            options: { min: 10, max: 5 },
+          },
+        ],
+      })
+
+      expectServiceFailure(result, 'VALIDATION_ERROR')
+      expect(mockRepo.create).not.toHaveBeenCalled()
+    })
+
+    it('rejects duplicate select choice values', async () => {
+      const result = await collectionsService.create(db, {
+        name: 'Blog Posts',
+        fields: [
+          {
+            name: 'status',
+            type: 'select',
+            required: true,
+            localizable: false,
+            options: {
+              choices: [
+                { value: 'a', label: 'A' },
+                { value: 'a', label: 'A again' },
+              ],
+            },
+          },
+        ],
+      })
+
+      expectServiceFailure(result, 'VALIDATION_ERROR')
+      expect(mockRepo.create).not.toHaveBeenCalled()
+    })
+
+    it('rejects duplicate array itemField names', async () => {
+      const result = await collectionsService.create(db, {
+        name: 'Blog Posts',
+        fields: [
+          {
+            name: 'blocks',
+            type: 'array',
+            required: true,
+            localizable: false,
+            options: {
+              itemFields: [
+                { name: 'heading', type: 'text' },
+                { name: 'heading', type: 'text' },
+              ],
+            },
+          },
+        ],
+      })
+
+      expectServiceFailure(result, 'VALIDATION_ERROR')
+      expect(mockRepo.create).not.toHaveBeenCalled()
+    })
+
     it('preserves content modeling field semantics when creating collections', async () => {      mockRepo.findSlugsByPrefix.mockResolvedValue([])
+      mockRepo.findById.mockResolvedValue(makeRow({ id: 'authors' }))
       mockRepo.create.mockResolvedValue(makeRow({ id: 'mock-uuid', slug: 'landing-pages' }))
       const fields = [
         {

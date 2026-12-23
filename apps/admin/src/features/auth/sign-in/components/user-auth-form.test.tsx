@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -20,10 +21,26 @@ vi.mock('sonner', () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args), success: vi.fn() },
 }))
 
+function renderForm(ui: React.ReactElement) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>)
+}
+
+function stubProvidersFetch(providers: string[]) {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes('/auth/providers')) {
+      return { ok: true, json: async () => ({ providers }) } as Response
+    }
+    throw new Error(`unexpected fetch: ${String(input)}`)
+  }) as unknown as typeof fetch
+}
+
 async function submit() {
   const user = userEvent.setup()
   const { UserAuthForm } = await import(`./user-auth-form`)
-  render(<UserAuthForm redirectTo='/entries' />)
+  renderForm(<UserAuthForm redirectTo='/entries' />)
   await user.type(screen.getByLabelText('Email'), 'me@example.com')
   await user.type(screen.getByLabelText('Password'), 'Password1')
   await user.click(screen.getByRole('button', { name: 'Sign in' }))
@@ -32,6 +49,7 @@ async function submit() {
 describe('UserAuthForm', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    stubProvidersFetch(['google', 'microsoft'])
     mockRefreshSessionAfterLogin.mockResolvedValue({ data: null, error: null })
   })
 

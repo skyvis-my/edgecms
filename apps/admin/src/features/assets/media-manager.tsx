@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   RefreshCw,
+  RotateCcw,
   Trash2,
   WifiOff,
 } from 'lucide-react'
@@ -38,6 +39,8 @@ import {
   useAssetUploadConfig,
   useAssets,
   useDeleteAssets,
+  useDeletedAssets,
+  useRestoreAssets,
   useUpdateAssetFilename,
   useUploadAsset,
 } from './api'
@@ -281,13 +284,25 @@ async function uploadOrQueueSelection(
       return 'failed'
     }
   }
+  // Mint the idempotency key BEFORE the first put and reuse the exact
+  // same payload on the offline-fallback enqueue: a committed-but-
+  // response-lost upload must replay by derived id, not duplicate.
+  // R18 P2-23: the optimize step stays inside its own guard — one
+  // unoptimizable image must report 'failed', not abort the batch.
+  let keyed: Awaited<ReturnType<typeof optimizeSelectionForUpload>>
   try {
-    await upload(await optimizeSelectionForUpload(selection, limits))
+    keyed = { ...(await optimizeSelectionForUpload(selection, limits)) }
+  } catch {
+    return 'failed'
+  }
+  keyed.clientRequestId ??= crypto.randomUUID()
+  try {
+    await upload(keyed)
     return 'uploaded'
   } catch (error) {
     if (isPermanentUploadFailure(error)) return 'failed'
     try {
-      await enqueueMediaUpload(await optimizeSelectionForUpload(selection, limits))
+      await enqueueMediaUpload(keyed)
       return 'queued'
     } catch {
       return 'failed'
@@ -580,6 +595,9 @@ export function MediaManager({
   const uploadMutation = useUploadAsset()
   const updateFilenameMutation = useUpdateAssetFilename()
   const deleteAssetsMutation = useDeleteAssets()
+  const restoreAssetsMutation = useRestoreAssets()
+  const [showTrash, setShowTrash] = useState(false)
+  const deletedAssetsQuery = useDeletedAssets(showTrash)
   const pendingMediaCount = useLiveQuery(
     async () => db.mediaQueue.where('status').equals('pending').count(),
     [],
@@ -929,6 +947,32 @@ export function MediaManager({
   }, [])
   const resetPreviewZoom = useCallback(() => setPreviewZoom(1), [])
 
+  const restoreAssetsByIds = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return
+      try {
+        const result = await restoreAssetsMutation.mutateAsync(ids)
+        toast.success(
+          `${result.restoredIds.length} asset${result.restoredIds.length === 1 ? '' : 's'} restored`
+        )
+        recordActivity({
+          title: 'Restore completed',
+          detail: `${result.restoredIds.length} asset${result.restoredIds.length === 1 ? '' : 's'} restored from trash`,
+          status: 'success',
+        })
+      } catch {
+        toast.error('Failed to restore assets')
+        recordActivity({
+          title: 'Restore failed',
+          detail: `${ids.length} asset${ids.length === 1 ? '' : 's'} could not be restored`,
+          status: 'error',
+        })
+      }
+      await deletedAssetsQuery.refetch()
+    },
+    [deletedAssetsQuery, restoreAssetsMutation, recordActivity]
+  )
+
   const deleteAssetsByIds = useCallback(
     async (ids: string[]) => {
       if (ids.length === 0) return
@@ -1187,10 +1231,7 @@ export function MediaManager({
 
   useEffect(() => {
     setIsOnline(typeof navigator === 'undefined' ? true : navigator.onLine)
-    const onOnline = () => {
-      setIsOnline(true)
-      void replayQueuedMediaRef.current(true)
-    }
+    const onOnline = () => setIsOnline(true)
     const onOffline = () => {
       setIsOnline(false)
     }
@@ -1203,8 +1244,8 @@ export function MediaManager({
   }, [])
 
   useEffect(() => {
-    void replayQueuedMediaRef.current(true)
-  }, [])
+    if (isOnline) void replayQueuedMediaRef.current(true)
+  }, [isOnline])
 
   const queueAwareUpload = async (files: File[]) => {
     const selections = buildUploadSelections(files, currentPath)
@@ -1434,6 +1475,47 @@ export function MediaManager({
             onDeleteSelected={() => setPendingDeleteIds(selectedAssetIds)}
           />
         </div>
+
+        <div className='mt-4 flex justify-end'>
+          <Button
+            variant={showTrash ? 'secondary' : 'outline'}
+            onClick={() => setShowTrash((prev) => !prev)}
+            size='sm'
+          >
+            <Trash2 className='h-4 w-4' />
+            Trash
+          </Button>
+        </div>
+
+        {showTrash && (
+          <Card className='mt-4'>
+            <CardContent className='space-y-2 p-4 sm:p-5'>
+              <p className='text-sm font-medium'>Trash — deleted assets</p>
+              {deletedAssetsQuery.isPending ? (
+                <p className='text-sm text-muted-foreground'>Loading trash…</p>
+              ) : (deletedAssetsQuery.data ?? []).length === 0 ? (
+                <p className='text-sm text-muted-foreground'>No deleted assets.</p>
+              ) : (
+                <ul className='space-y-1'>
+                  {(deletedAssetsQuery.data ?? []).map((asset) => (
+                    <li key={asset.id} className='flex items-center justify-between gap-2 text-sm'>
+                      <span className='truncate'>{asset.filename}</span>
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        disabled={restoreAssetsMutation.isPending}
+                        onClick={() => void restoreAssetsByIds([asset.id])}
+                      >
+                        <RotateCcw className='h-4 w-4' />
+                        Restore
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         <Card className='mt-4'>
           <CardContent className='space-y-4 p-4 sm:p-5'>

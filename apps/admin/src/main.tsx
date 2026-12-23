@@ -1,11 +1,15 @@
 import { registerQueryClient } from '@/lib/query-client'
-import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createSessionExpiryHandler } from '@/lib/session-expiry'
+import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { ApiClientError } from '@/lib/api-error'
-import { signOut } from '@/lib/auth-client'
+import { isAccessTokenClassError } from '@/lib/eden-client'
+import { authClient, signOut } from '@/lib/auth-client'
 import { handleServerError } from '@/lib/handle-server-error'
+import { shouldRetryQuery } from '@/lib/query-retry'
+import { AppErrorBoundary } from '@/components/app-error-boundary'
 import { logger } from '@/lib/logger'
 import { enableNavigationViewTransitions } from '@/lib/navigation-transitions'
 import { DirectionProvider } from './context/direction-provider'
@@ -28,16 +32,39 @@ async function showErrorToast(
   toast.error(message, options as never)
 }
 
+// R9 P1-24 + P2-42 (MAIN parity): one deduped session-expiry flow shared
+// by query AND mutation caches (mutations previously only toasted).
+const handleSessionExpiry = createSessionExpiryHandler({
+  signOut,
+  probeSession: () => authClient.getSession(),
+  notify: () => {
+    void showErrorToast('Session expired!')
+  },
+  onSignedOut: () => {
+    const loc = router.history.location as {
+      href?: string
+      pathname?: string
+      searchStr?: string
+      hash?: string
+    }
+    const redirect =
+      typeof loc.href === 'string' && loc.href.startsWith('/')
+        ? loc.href
+        : `${loc.pathname ?? '/'}${loc.searchStr ?? ''}${loc.hash ?? ''}`
+    void router.navigate({ to: '/sign-in', search: { redirect } })
+  },
+})
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: (failureCount, error) => {
         if (import.meta.env.DEV) logger.info({ failureCount, error })
 
-        if (failureCount >= 0 && import.meta.env.DEV) return false
-        if (failureCount > 3 && import.meta.env.PROD) return false
-
-        return !(error instanceof ApiClientError && [401, 403].includes(error.status ?? 0))
+        // R35 P2-28b: port MAIN shouldRetryQuery — deterministic 4xx must
+        // never retry (was: up to 4 retries on 400/404/409/422).
+        if (import.meta.env.DEV) return false
+        return shouldRetryQuery(failureCount, error)
       },
       refetchOnWindowFocus: false,
       staleTime: 30_000,
@@ -53,18 +80,25 @@ const queryClient = new QueryClient({
       },
     },
   },
-  queryCache: new QueryCache({
+  mutationCache: new MutationCache({
     onError: (error) => {
-      if (isApiStatusError(error, 401)) {
-        void showErrorToast('Session expired!')
-        signOut().then(() => {
-          const redirect = `${router.history.location.href}`
-          router.navigate({ to: '/sign-in', search: { redirect } })
-        })
+      if (isApiStatusError(error, 401) && !isAccessTokenClassError(error)) {
+        handleSessionExpiry()
+      }
+    },
+  }),
+  queryCache: new QueryCache({
+    onError: (error, query) => {
+      // R7 P2 (MAIN parity): token-class 401s (JWT_INVALID / JWT_REQUIRED /
+      // TOKEN_STALE) are retried cookie-only by eden-client; a surfaced one
+      // must not sign out a healthy cookie session.
+      if (isApiStatusError(error, 401) && !isAccessTokenClassError(error)) {
+        handleSessionExpiry()
       }
       if (isApiStatusError(error, 500)) {
         void showErrorToast('Internal Server Error!')
-        if (import.meta.env.PROD) {
+        // R9 P2-42: only a query rendered in the tree may hijack navigation.
+        if (import.meta.env.PROD && query.observers.length > 0) {
           router.navigate({ to: '/500' })
         }
       }
@@ -73,10 +107,16 @@ const queryClient = new QueryClient({
           id: 'mfa-required',
           description: 'Set it up in your profile to continue.',
         })
-        router.navigate({ to: '/settings' })
+        // R36 BX: background 403s are scoped feedback, not route hijack
+        // (mirrors the generic-403 observers guard below).
+        if (query.observers.length > 0) {
+          router.navigate({ to: '/settings' })
+        }
       } else if (isApiStatusError(error, 403)) {
         void showErrorToast('You do not have permission to access this resource.')
-        router.navigate({ to: '/403' })
+        // R38 P1-9: never hijack navigation on a query 403 (SAAS parity) —
+        // an observed query such as preview-origins would yank the editor
+        // out of the entry form and lose unsaved edits.
       }
     },
   }),
@@ -110,6 +150,7 @@ if (!rootElement.innerHTML) {
   const root = ReactDOM.createRoot(rootElement)
   root.render(
     <StrictMode>
+      <AppErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <FontProvider>
@@ -119,6 +160,7 @@ if (!rootElement.innerHTML) {
           </FontProvider>
         </ThemeProvider>
       </QueryClientProvider>
+      </AppErrorBoundary>
     </StrictMode>
   )
 }

@@ -18,9 +18,12 @@
   },
   "scripts": {
     "check": "node scripts/check-package.mjs",
-    "typecheck": "node -e \"process.exit(0)\""
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@sinclair/typebox": "^0.34.52"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
   }
 }

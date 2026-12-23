@@ -15,34 +15,33 @@ function etagForMarker(tag: string, marker: string): string {
 }
 
 describe('generateWeakETag', () => {
-  describe('generatedAt branch', () => {
-    it('uses a string generatedAt verbatim as the marker', () => {
+  // R42 PE-175: generatedAt is stripped from the marker — it is
+  // regenerated per request, so variation by it defeats conditional GETs.
+  describe('generatedAt handling', () => {
+    it('ignores a string generatedAt (falls through to the JSON marker)', () => {
       expect(generateWeakETag('t:posts', { generatedAt: '2024-01-01T00:00:00.000Z' })).toBe(
-        etagForMarker('t:posts', '2024-01-01T00:00:00.000Z')
+        etagForMarker('t:posts', '{}')
+      )
+      expect(generateWeakETag('t:posts', { generatedAt: 'a', total: 1 })).toBe(
+        generateWeakETag('t:posts', { generatedAt: 'b', total: 1 })
       )
     })
 
-    it('accepts an empty generatedAt string instead of falling through', () => {
-      expect(generateWeakETag('t:posts', { generatedAt: '' })).toBe(etagForMarker('t:posts', ''))
-      expect(generateWeakETag('t:posts', { generatedAt: '' })).not.toBe(
-        generateWeakETag('t:posts', { other: '' })
-      )
-    })
-
-    it('ignores a non-string generatedAt and falls through to later branches', () => {
+    it('ignores an empty or non-string generatedAt the same way', () => {
+      expect(generateWeakETag('t:posts', { generatedAt: '' })).toBe(etagForMarker('t:posts', '{}'))
       expect(generateWeakETag('t:posts', { generatedAt: 1704067200000 })).toBe(
-        etagForMarker('t:posts', JSON.stringify({ generatedAt: 1704067200000 }))
+        etagForMarker('t:posts', '{}')
       )
     })
 
-    it('prefers generatedAt over entry and entries when all are present', () => {
+    it('prefers entry over generatedAt when both are present', () => {
       const payload = {
         generatedAt: 'stamp',
         entry: { id: 'e1', updatedAt: 'u1' },
         entries: [{ id: 'a' }],
         total: 9,
       }
-      expect(generateWeakETag('t:all', payload)).toBe(etagForMarker('t:all', 'stamp'))
+      expect(generateWeakETag('t:all', payload)).toBe(etagForMarker('t:all', 'e1:u1'))
     })
   })
 
@@ -147,31 +146,34 @@ describe('generateWeakETag', () => {
       expect(generateWeakETag('t:e', { entries: [], total: 12 })).toBe(etagForMarker('t:e', '12:'))
     })
 
-    it('ignores entries past the 25-item cap when total is held fixed', () => {
+    it('includes entries past 25 in the marker (R40 PE-85: no cap)', () => {
       const head = Array.from({ length: 25 }, (_, i) => ({ id: `h${i}`, updatedAt: `u${i}` }))
       const marker = `25:${head.map((e) => `${e.id}:${e.updatedAt}`).join(',')}`
       const tag = 't:cap'
       const base = etagForMarker(tag, marker)
       expect(generateWeakETag(tag, { entries: head, total: 25 })).toBe(base)
-      expect(generateWeakETag(tag, { entries: [...head, { id: 'x', updatedAt: 'xa' }], total: 25 })).toBe(
+      expect(generateWeakETag(tag, { entries: [...head, { id: 'x', updatedAt: 'xa' }], total: 25 })).not.toBe(
         base
       )
-      expect(generateWeakETag(tag, { entries: [...head, { id: 'y', updatedAt: 'yb' }], total: 25 })).toBe(
+      expect(generateWeakETag(tag, { entries: [...head, { id: 'y', updatedAt: 'yb' }], total: 25 })).not.toBe(
         base
       )
     })
 
-    it('still counts uncapped entries through the total fallback', () => {
+    it('counts every entry through the total fallback', () => {
       const head = Array.from({ length: 25 }, (_, i) => ({ id: `h${i}`, updatedAt: `u${i}` }))
       expect(generateWeakETag('t:cap', { entries: head })).toBe(
         etagForMarker('t:cap', `25:${head.map((e) => `${e.id}:${e.updatedAt}`).join(',')}`)
       )
       expect(generateWeakETag('t:cap', { entries: [...head, { id: 'x', updatedAt: 'xa' }] })).toBe(
-        etagForMarker('t:cap', `26:${head.map((e) => `${e.id}:${e.updatedAt}`).join(',')}`)
+        etagForMarker(
+          't:cap',
+          `26:${[...head, { id: 'x', updatedAt: 'xa' }].map((e) => `${e.id}:${e.updatedAt}`).join(',')}`
+        )
       )
     })
 
-    it('includes the 25th item so the cap boundary is exact', () => {
+    it('includes the 25th item', () => {
       const head = Array.from({ length: 24 }, (_, i) => ({ id: `h${i}`, updatedAt: `u${i}` }))
       const kept = [...head, { id: 'p24', updatedAt: 'u24' }]
       const marker = `25:${kept.map((e) => `${e.id}:${e.updatedAt}`).join(',')}`
@@ -226,7 +228,7 @@ describe('generateWeakETag', () => {
     it('collapses a throwing payload onto the empty-marker etag', () => {
       const circular: Record<string, unknown> = { name: 'loop' }
       circular.self = circular
-      expect(generateWeakETag('t:z', circular)).toBe(generateWeakETag('t:z', { generatedAt: '' }))
+      // R42 PE-175: { generatedAt: '' } now markers '{}', not ''.
       expect(generateWeakETag('t:z', circular)).toBe(etagForMarker('t:z', ''))
     })
   })
@@ -263,7 +265,7 @@ describe('generateWeakETag', () => {
     it('includes the tag so the same payload hashes differently per tag', () => {
       const payload = { generatedAt: 'now' }
       expect(generateWeakETag('t:a', payload)).not.toBe(generateWeakETag('t:b', payload))
-      expect(generateWeakETag('t:a', payload)).toBe(etagForMarker('t:a', 'now'))
+      expect(generateWeakETag('t:a', payload)).toBe(etagForMarker('t:a', '{}')) // R42 PE-175
     })
 
     it('returns a weak validator in the W/"hex" form', () => {

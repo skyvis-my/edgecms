@@ -36,6 +36,18 @@ export const invitesRepository = {
       .all()
   },
 
+  // R42 PE-147/PE-150: tenant-scoped list — the global newest-100 window
+  // silently dropped a tenant's older invites once other tenants filled it.
+  async listForTenant(db: Database, tenantId: string, limit = 100): Promise<SignupInviteRow[]> {
+    return db
+      .select()
+      .from(signupInvites)
+      .where(eq(signupInvites.tenantId, tenantId))
+      .orderBy(desc(signupInvites.createdAt))
+      .limit(Math.min(200, Math.max(1, limit)))
+      .all()
+  },
+
   async consume(
     db: Database,
     input: { tokenHash: string; email: string; now: number }
@@ -61,6 +73,29 @@ export const invitesRepository = {
       .update(signupInvites)
       .set({ usedBy: userId })
       .where(and(eq(signupInvites.id, id), isNull(signupInvites.usedBy)))
+  },
+
+  // CAS-refresh a stale consume (usedAt stamped, no completing user) so a
+  // retried signup can proceed; single-winner via the expected usedAt.
+  async reconsume(
+    db: Database,
+    id: string,
+    expectedUsedAt: number,
+    now: number
+  ): Promise<SignupInviteRow | undefined> {
+    const rows = await db
+      .update(signupInvites)
+      .set({ usedAt: now })
+      .where(
+        and(
+          eq(signupInvites.id, id),
+          eq(signupInvites.usedAt, expectedUsedAt),
+          isNull(signupInvites.usedBy),
+          eq(signupInvites.revoked, false)
+        )
+      )
+      .returning()
+    return rows[0]
   },
 
   async revoke(db: Database, id: string, now: number): Promise<boolean> {

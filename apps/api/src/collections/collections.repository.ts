@@ -1,4 +1,4 @@
-import { and, eq, inArray, like, or } from 'drizzle-orm'
+import { and, eq, gt, inArray, like, or, desc, sql } from 'drizzle-orm'
 import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import { collections, entries, entryVersions, relations } from '@/database/schema'
@@ -12,12 +12,54 @@ function resolveTenantScope(tenantId?: string): string {
 }
 
 export const collectionsRepository = {
+  /** R13 P2 (MAIN parity): capped read that reports truncation so snapshot
+   * writers can refuse to persist a partial payload as the latest. */
+  async findAllWithTruncation(
+    db: Database,
+    tenantId?: string,
+    limit = 100
+  ): Promise<{ rows: CollectionRow[]; truncated: boolean }> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const capped = Number.isFinite(limit) ? Math.min(1000, Math.max(1, Math.floor(limit))) : 100
+    const rows = await db
+      .select()
+      .from(collections)
+      .where(eq(collections.tenantId, tenantScope))
+      .orderBy(desc(collections.createdAt), desc(collections.id))
+      .limit(capped + 1)
+      .all()
+    return { rows: rows.slice(0, capped), truncated: rows.length > capped }
+  },
+
+  /** R11 P1-5 (MAIN/SAAS parity): page entry ids of a collection (delete tombstones + vector teardown). */
+  async findEntryIds(
+    db: Database,
+    collectionId: string,
+    limit: number,
+    afterId?: string
+  ): Promise<string[]> {
+    if (limit <= 0) return []
+    const condition = afterId
+      ? and(eq(entries.collectionId, collectionId), gt(entries.id, afterId))
+      : eq(entries.collectionId, collectionId)
+    const rows = await db
+      .select({ id: entries.id })
+      .from(entries)
+      .where(condition)
+      .orderBy(entries.id)
+      .limit(limit)
+      .all()
+    return rows.map((row) => row.id)
+  },
+
   async findAll(db: Database, tenantId?: string): Promise<CollectionRow[]> {
     const tenantScope = resolveTenantScope(tenantId)
     return db
       .select()
       .from(collections)
       .where(eq(collections.tenantId, tenantScope))
+      // R36 AC: deterministic survivor set for the 100 cap (MAIN parity).
+      .orderBy(desc(collections.createdAt), desc(collections.id))
       .limit(100)
       .all()
   },
@@ -41,10 +83,15 @@ export const collectionsRepository = {
   },
 
   async findSlugsByPrefix(db: Database, slugPrefix: string, tenantId?: string): Promise<string[]> {
-    const escapedPrefix = slugPrefix.replace(/[%_]/g, (char) => `\\${char}`)
+    const escapedPrefix = slugPrefix.replace(/[%_\\]/g, (char) => `\\${char}`)
     const pattern = `${escapedPrefix}%`
     const tenantScope = resolveTenantScope(tenantId)
-    const condition = and(eq(collections.tenantId, tenantScope), like(collections.slug, pattern))
+    // R34 P3 (C1): ESCAPE clause so backslash-escaped %/_ match literally
+    // (bare LIKE has no escape char; MAIN parity).
+    const condition = and(
+      eq(collections.tenantId, tenantScope),
+      sql`${collections.slug} LIKE ${pattern} ESCAPE '\\'`
+    )
     const rows = await db
       .select({ slug: collections.slug })
       .from(collections)
@@ -87,10 +134,16 @@ export const collectionsRepository = {
     db: Database,
     id: string,
     data: Partial<Omit<CollectionInsert, 'id'>>,
-    tenantId?: string
+    tenantId?: string,
+    // R16 P22 (MAIN parity): compare-and-swap on updatedAt when supplied.
+    expectedUpdatedAt?: string
   ): Promise<CollectionRow | undefined> {
     const tenantScope = resolveTenantScope(tenantId)
-    const condition = and(eq(collections.id, id), eq(collections.tenantId, tenantScope))
+    const condition = and(
+      eq(collections.id, id),
+      eq(collections.tenantId, tenantScope),
+      ...(expectedUpdatedAt !== undefined ? [eq(collections.updatedAt, expectedUpdatedAt)] : [])
+    )
     const rows = await db.update(collections).set(data).where(condition).returning()
     return rows[0]
   },

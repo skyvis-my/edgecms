@@ -2,7 +2,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { Link } from '@tanstack/react-router'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
-import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   Form,
@@ -16,7 +15,6 @@ import {
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
 import { useCurrentTenantSlug } from '@/features/tenants/api'
-import { showSubmittedData } from '@/lib/show-submitted-data'
 
 const notificationsFormSchema = z.object({
   type: z.enum(['all', 'mentions', 'none'], {
@@ -85,7 +83,14 @@ export function NotificationsForm() {
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit((data) => showSubmittedData(data))} className='space-y-8'>
+      {/* R38 P1-8: no per-user notification-preferences backend exists, so
+          the demo controls are honestly disabled instead of fake-saving. */}
+      <form onSubmit={(event) => event.preventDefault()} className='space-y-8'>
+        <p className='text-sm text-muted-foreground'>
+          Per-user notification preferences are not available yet, so these controls are disabled
+          and nothing is saved.
+        </p>
+        <fieldset disabled className='space-y-8'>
         <FormField
           control={form.control}
           name='type'
@@ -174,7 +179,7 @@ export function NotificationsForm() {
             </FormItem>
           )}
         />
-        <Button type='submit'>Update notifications</Button>
+        </fieldset>
       </form>
     </Form>
   )

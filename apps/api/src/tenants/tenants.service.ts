@@ -1,8 +1,11 @@
 import type { Database } from '@/database/db'
+import { collectionsRepository } from '@/collections/collections.repository'
 import { normalizeAllowedAssetMimeTypes } from '@/assets/file-policy'
 import { logger } from '@/observability/logger'
 import type { ServiceResult } from '@/shared/types/result'
+import { isLocaleCode } from '@/shared/schemas/locale'
 import { rbacService } from '@/auth/rbac.service'
+import { rbacRepository } from '@/auth/rbac.repository'
 import { buildBuiltInSeedRows } from '@/auth/builtin-roles'
 import { permissions, roles, tenants } from '@/database/schema'
 import {
@@ -30,8 +33,8 @@ interface CreateTenantInput {
   name: string
   slug: string
   localeCatalog?: string[]
-  targetUrl?: string
-  corsOrigin?: string
+  targetUrl?: string | null
+  corsOrigin?: string | null
   mediaUploadMaxBytes?: number
   mediaUploadMaxDimension?: number
   mediaAllowedMimeTypes?: string[]
@@ -55,8 +58,8 @@ interface UpdateTenantInput {
   slug?: string
   status?: string
   localeCatalog?: string[]
-  targetUrl?: string
-  corsOrigin?: string
+  targetUrl?: string | null
+  corsOrigin?: string | null
   mediaUploadMaxBytes?: number
   mediaUploadMaxDimension?: number
   mediaAllowedMimeTypes?: string[]
@@ -73,7 +76,10 @@ interface AddUserToTenantInput {
   role: string
 }
 
-const VALID_ROLES = ['owner', 'admin', 'member'] as const
+// PE-234: editor/viewer are first-class builtins (authorization.ts,
+// builtin-roles.ts, SAAS parity) — excluding them here made the
+// service reject roles the gate understood.
+const VALID_ROLES = ['owner', 'admin', 'editor', 'member', 'viewer'] as const
 type TenantRole = (typeof VALID_ROLES)[number]
 const DEFAULT_TENANT_LOCALE_CATALOG = ['en']
 const DEFAULT_MEDIA_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
@@ -87,6 +93,20 @@ function validateRole(role: string): role is TenantRole {
   return VALID_ROLES.includes(role as TenantRole)
 }
 
+/**
+ * R9 P1-07: custom roles are tenant `roles` rows addressed by name;
+ * assignment accepts a builtin role or an existing custom role name.
+ */
+async function resolveAssignableRole(
+  db: Database,
+  tenantId: string,
+  role: string
+): Promise<boolean> {
+  if (validateRole(role)) return true
+  const custom = await rbacRepository.findRoleByTenantAndName(db, tenantId, role).catch(() => undefined)
+  return custom !== undefined
+}
+
 function normalizeLocaleCatalog(locales?: string[]): string[] {
   if (!locales) return DEFAULT_TENANT_LOCALE_CATALOG
   return locales.map((locale) => locale.trim()).filter((locale) => locale.length > 0)
@@ -94,13 +114,17 @@ function normalizeLocaleCatalog(locales?: string[]): string[] {
 
 function validateLocaleCatalog(locales: string[]): string | null {
   if (locales.length === 0) return 'localeCatalog must be a non-empty array of locale codes'
+  const invalid = locales.filter((code) => !isLocaleCode(code))
+  if (invalid.length > 0) {
+    return `localeCatalog contains invalid locale code(s): ${[...new Set(invalid)].join(', ')} (expected BCP 47 codes such as en, en-US, zh-Hans-CN)`
+  }
   const unique = new Set(locales)
   if (unique.size !== locales.length) return 'localeCatalog must not contain duplicate locale codes'
   return null
 }
 
-function normalizeOptionalUrl(value: string | undefined): string | null {
-  if (value === undefined) return null
+function normalizeOptionalUrl(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : null
 }
@@ -126,7 +150,10 @@ function normalizeMediaUploadMaxBytes(value: number | undefined): number {
 }
 
 function normalizeMediaUploadMaxDimension(value: number | undefined): number {
-  return value ?? DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION
+  // R38 P3: server ceiling — the tenant setting can only lower the cap,
+  // never raise it past the default (matches the clamped /config values).
+  if (value === undefined || !Number.isFinite(value)) return DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION
+  return Math.min(value, DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION)
 }
 
 function validateAllowedMimeTypes(value: string[]): string | null {
@@ -192,8 +219,8 @@ interface NormalizedTenantFields {
 
 function normalizeTenantFields(input: {
   localeCatalog?: string[]
-  targetUrl?: string
-  corsOrigin?: string
+  targetUrl?: string | null
+  corsOrigin?: string | null
   mediaUploadMaxBytes?: number
   mediaUploadMaxDimension?: number
   mediaAllowedMimeTypes?: string[]
@@ -275,7 +302,7 @@ function validateUrlPatch(
     const urlError = validateHttpUrl(normalized, field)
     if (urlError) return { code: 'VALIDATION_ERROR', message: urlError }
   }
-  input[field] = normalized ?? undefined
+  input[field] = normalized
   return null
 }
 
@@ -544,7 +571,7 @@ export const tenantsService = {
       initialStatus,
     })
     if (result.success) {
-      await lifecycle.events?.publish('tenant.created', result.data, { actorId: actor.userId })
+      await lifecycle.events?.publish('tenant.created', result.data, { actorId: actor.userId, db })
     }
     return result
   },
@@ -605,6 +632,7 @@ export const tenantsService = {
       await lifecycle.events?.publish(transition, updated, {
         previousStatus: existing.status,
         actorId: lifecycle.actorId,
+        db,
       })
     }
 
@@ -630,6 +658,37 @@ export const tenantsService = {
         }
       }
     }
+    // R8 P2: collections.tenantId carries no FK to tenants, so the row
+    // delete below orphaned the tenant's collections (and their entries,
+    // versions and relations). Delete the collections first — D1 enforces
+    // entries.collectionId ON DELETE CASCADE — and fail closed (tenant row
+    // kept, retryable) if a batch cannot be removed.
+    if (existing) {
+      try {
+        for (let batch = 0; batch < 100; batch++) {
+          const page = await collectionsRepository.findAll(db, id)
+          if (page.length === 0) break
+          for (const collection of page) {
+            await collectionsRepository.deleteById(db, collection.id, id)
+          }
+          if (batch === 99) {
+            throw new Error('tenant collection cascade exceeded the 100-batch bound')
+          }
+        }
+      } catch (err) {
+        logger.error('tenant_delete_collection_cascade_failed', {
+          tenantId: id,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        return {
+          success: false,
+          error: {
+            code: 'DELETE_FAILED',
+            message: `Tenant '${id}' not deleted: could not remove its collections; retry`,
+          },
+        }
+      }
+    }
     const deleted = await tenantsRepository.deleteById(db, id)
     if (!deleted) {
       return {
@@ -642,9 +701,17 @@ export const tenantsService = {
       clearTenantIsolateCache(existing.slug)
     }
     if (existing) {
-      await lifecycle.events?.publish('tenant.deleted', existing, { actorId: lifecycle.actorId })
+      await lifecycle.events?.publish('tenant.deleted', existing, { actorId: lifecycle.actorId, db })
     }
     return { success: true, data: { id } }
+  },
+
+  async findTenantBySlug(db: Database, slug: string) {
+    return tenantsRepository.findBySlug(db, slug)
+  },
+
+  async findTenantMembership(db: Database, tenantId: string, userId: string) {
+    return tenantsRepository.findTenantUser(db, tenantId, userId)
   },
 
   async findUserTenants(db: Database, userId: string): Promise<ServiceResult<TenantRow[]>> {
@@ -673,7 +740,10 @@ export const tenantsService = {
   async addUserToTenant(
     db: Database,
     tenantId: string,
-    input: AddUserToTenantInput
+    input: AddUserToTenantInput,
+    // R35 P1-2: HTTP controllers pass the grantor capability; internal
+    // provisioning callers omit it (trusted bootstrap path).
+    actor?: { canGrantOwner: boolean }
   ): Promise<ServiceResult<{ tenantId: string; userId: string; role: string }>> {
     const tenant = await tenantsRepository.findById(db, tenantId)
     if (!tenant) {
@@ -683,17 +753,41 @@ export const tenantsService = {
       }
     }
 
-    if (!validateRole(input.role)) {
+    if (!(await resolveAssignableRole(db, tenantId, input.role))) {
       return {
         success: false,
         error: {
           code: 'VALIDATION_ERROR',
-          message: `Role must be one of: ${VALID_ROLES.join(', ')}`,
+          message: `Role must be one of: ${VALID_ROLES.join(', ')}, or an existing custom role name for this tenant`,
         },
       }
     }
 
-    const existing = await tenantsRepository.findTenantUser(db, tenantId, input.userId)
+    // R35 P1-2: only a tenant owner or super-admin may grant the owner role.
+    if (input.role === 'owner' && actor && !actor.canGrantOwner) {
+      return {
+        success: false,
+        error: {
+          code: 'FORBIDDEN' as const,
+          message: 'Only a tenant owner or super-admin can grant the owner role',
+        },
+      }
+    }
+
+    // R7 P1 (MAIN parity): resolve id-or-email before any membership
+    // test/write — the dialog sends the typed email as userId.
+    const resolvedUserId = await tenantsRepository.findUserIdByIdOrEmail(db, input.userId)
+    if (!resolvedUserId) {
+      return {
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: `User '${input.userId}' not found. An invite by email requires an existing account.`,
+        },
+      }
+    }
+
+    const existing = await tenantsRepository.findTenantUser(db, tenantId, resolvedUserId)
     if (existing) {
       return {
         success: false,
@@ -707,7 +801,7 @@ export const tenantsService = {
     const now = new Date().toISOString()
     const row = await tenantsRepository.addUserToTenant(db, {
       tenantId,
-      userId: input.userId,
+      userId: resolvedUserId,
       role: input.role,
       createdAt: now,
     })
@@ -718,8 +812,27 @@ export const tenantsService = {
   async removeUserFromTenant(
     db: Database,
     tenantId: string,
-    userId: string
+    userId: string,
+    actor?: { canGrantOwner: boolean }
   ): Promise<ServiceResult<{ tenantId: string; userId: string }>> {
+    // R13 P1-4: a tenant must never lose its sole owner via member removal.
+        const currentRole = await tenantsRepository.findMembershipRoleByTenantId(db, tenantId, userId)
+    if (currentRole === 'owner' && (await tenantsRepository.countTenantOwners(db, tenantId)) <= 1) {
+      return { success: false, error: { code: 'FORBIDDEN' as const, message: 'Cannot remove the last owner of a tenant' } }
+    }
+    // R35 P1-2: only a tenant owner or super-admin may remove an owner.
+    if (actor && !actor.canGrantOwner) {
+      const targetRole = await tenantsRepository.findMembershipRoleByTenantId(db, tenantId, userId)
+      if (targetRole === 'owner') {
+        return {
+          success: false,
+          error: {
+            code: 'FORBIDDEN' as const,
+            message: 'Only a tenant owner or super-admin can remove an owner',
+          },
+        }
+      }
+    }
     const deleted = await tenantsRepository.removeUserFromTenant(db, tenantId, userId)
     if (!deleted) {
       return {
@@ -737,16 +850,31 @@ export const tenantsService = {
     db: Database,
     tenantId: string,
     userId: string,
-    role: string
+    role: string,
+    actor?: { canGrantOwner: boolean }
   ): Promise<ServiceResult<{ tenantId: string; userId: string; role: string }>> {
-    if (!validateRole(role)) {
+    if (!(await resolveAssignableRole(db, tenantId, role))) {
       return {
         success: false,
         error: {
           code: 'VALIDATION_ERROR',
-          message: `Role must be one of: ${VALID_ROLES.join(', ')}`,
+          message: `Role must be one of: ${VALID_ROLES.join(', ')}, or an existing custom role name for this tenant`,
         },
       }
+    }
+
+    const currentRole = await tenantsRepository.findMembershipRoleByTenantId(db, tenantId, userId)
+    // R35 P1-2: only a tenant owner or super-admin may grant/revoke owner.
+    if (actor && !actor.canGrantOwner && (role === 'owner' || currentRole === 'owner')) {
+      return {
+        success: false,
+        error: { code: 'FORBIDDEN' as const, message: 'Only a tenant owner or super-admin can grant or revoke the owner role' },
+      }
+    }
+
+    // R13 P1-4: a tenant must never lose its sole owner via demotion.
+    if (role !== 'owner' && currentRole === 'owner' && (await tenantsRepository.countTenantOwners(db, tenantId)) <= 1) {
+      return { success: false, error: { code: 'FORBIDDEN' as const, message: 'Cannot demote the last owner of a tenant' } }
     }
 
     const updated = await tenantsRepository.updateUserRole(db, tenantId, userId, role)

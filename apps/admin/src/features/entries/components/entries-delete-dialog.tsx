@@ -20,8 +20,12 @@ export function EntriesDeleteDialog() {
     if (!deleteDialogOpen) return
 
     try {
-      await deleteMutation.mutateAsync(deleteDialogOpen)
-      toast.success('Entry deleted successfully')
+      const result = await deleteMutation.mutateAsync(deleteDialogOpen)
+      if (result?.schedulerSyncRequired) {
+        toast.warning('Entry deleted, but its scheduled publishing could not be confirmed cancelled — it may still fire.')
+      } else {
+        toast.success('Entry deleted successfully')
+      }
       setDeleteDialogOpen(null)
     } catch {
       toast.error('Failed to delete entry')

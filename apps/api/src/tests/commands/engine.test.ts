@@ -174,7 +174,7 @@ async function stubCommittedCommandAfterMiss(record: ReturnType<typeof committed
 async function stubProcessedCommandCollision() {
   const { commandsRepository } = (await import('../../commands/commands.repository')) as any
   return vi
-    .spyOn(commandsRepository, 'insertProcessedCommand')
+    .spyOn(commandsRepository, 'reserveCommandSlot')
     .mockRejectedValue(new Error('UNIQUE constraint failed: processed_commands.id'))
 }
 
@@ -585,6 +585,42 @@ describe('executeCommand', () => {
       expect(mockCreateEntry).not.toHaveBeenCalled()
     })
 
+    it('executor gate denies actorless gated sources (round-2 deny regression pin)', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+
+      for (const source of ['admin', 'sync', 'ai'] as const) {
+        const result = await executeCommand(
+          ctx,
+          envelope(
+            'createEntry',
+            { collectionId: 'c1', data: {} },
+            { actor: { userId: '', source } }
+          )
+        )
+        expect(result.status).toBe('failed')
+        expect(result.error?.code).toBe('FORBIDDEN')
+        expect(result.error?.message).toContain('Actor userId is required')
+      }
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('executor gate ignores a forged top-level transactionId on actorless envelopes', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+
+      const result = await executeCommand(
+        ctx,
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: {} },
+          { actor: { userId: '', source: 'admin' }, transactionId: 'tx-forged' }
+        )
+      )
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
     it('executor gate exempts machine sources (scheduler) from role checks', async () => {
       mockSuccess(mockCreateEntry, { id: 'e1' })
       const viewerCtx: CommandContext = { ...ctx, actorRole: 'viewer' }
@@ -822,6 +858,8 @@ describe('executeCommand', () => {
         .mockResolvedValue(true)
       const verifyReceiptSpy = vi.spyOn(receiptModule, 'verifyPreviewReceipt').mockResolvedValue({
         valid: true,
+        // R8 P1#1 (MAIN parity): positional consumption index 0.
+        matchedIndices: [0],
       })
 
       mockSuccess(mockCreateEntry, { id: 'e1', title: 'Mutated' })
@@ -836,7 +874,7 @@ describe('executeCommand', () => {
 
       expect(result.status).toBe('success')
       expect(verifyReceiptSpy).toHaveBeenCalled()
-      expect(markConsumedSpy).toHaveBeenCalledWith('rcpt-valid-1', ctx.kv, undefined)
+      expect(markConsumedSpy).toHaveBeenCalledWith('rcpt-valid-1', ctx.kv, undefined, [0])
 
       markConsumedSpy.mockRestore()
       verifyReceiptSpy.mockRestore()

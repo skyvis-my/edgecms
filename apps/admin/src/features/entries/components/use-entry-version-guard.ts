@@ -4,8 +4,11 @@ export function useEntryVersionGuard(args: {
   entryId?: string
   entryVersion?: number
   isDirty: boolean
+  /** R9 P1-20: invoked when clean-branch adoption ratchets the ref so the
+   * form can reset to the fresh server values (no silent lost update). */
+  onAdopt?: () => void
 }) {
-  const { entryId, entryVersion, isDirty } = args
+  const { entryId, entryVersion, isDirty, onAdopt } = args
 
   const currentVersionRef = useRef(entryVersion ?? 1)
   const prevEntryIdRef = useRef(entryId)
@@ -26,6 +29,7 @@ export function useEntryVersionGuard(args: {
       setHasConflict(true)
     } else {
       currentVersionRef.current = entryVersion
+      onAdopt?.()
       setHasConflict(false)
     }
   }, [entryId, entryVersion, isDirty])

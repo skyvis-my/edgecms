@@ -44,6 +44,9 @@ mock.module('../api', () => ({
   useTenants: () => ({
     data: [{ id: '1', name: 'acme', slug: 'acme', status: 'active' }],
   }),
+  useMyTenants: () => ({
+    data: [{ id: '1', name: 'acme', slug: 'acme', status: 'active', role: 'member' }],
+  }),
   tenantsKeys: { all: ['tenants'], detail: (slug: string) => ['tenants', slug], current: ['tenant-current'] },
   TENANT_USER_ROLES: ['owner', 'admin', 'member'],
   useUpdateTenantUserRole: () => ({ mutateAsync: mock(() => {}), isPending: false }),

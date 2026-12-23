@@ -20,46 +20,104 @@ export function EntriesBulkActions<TData>({ table }: EntriesBulkActionsProps<TDa
   const selectedRows = table.getFilteredSelectedRowModel().rows
   const selectedEntries = selectedRows.map((r) => r.original as unknown as Entry)
 
+  // R40 PE-42 (SAAS parity): attempt each entry independently — one
+  // invalid transition (e.g. archived -> published) must not abort the
+  // batch and lose the completed outcomes. Failures are reported by
+  // slug; the selection is kept when anything failed so it can retry.
   const handleBulkPublish = async () => {
     if (selectedEntries.length === 0) return
     setIsProcessing(true)
     const toastId = toast.loading(`Publishing ${selectedEntries.length} entries...`)
-    try {
-      let succeeded = 0
-      for (const entry of selectedEntries) {
-        if (entry.status !== 'published') {
-          await publishEntry.mutateAsync(entry.id)
-          succeeded++
-        }
+    const succeeded: string[] = []
+    const failed: string[] = []
+    const queued: string[] = [] // PE-275
+    for (const entry of selectedEntries) {
+      if (entry.status === 'published') continue
+      if (entry.status !== 'draft' && entry.status !== 'scheduled') {
+        failed.push(entry.slug)
+        continue
       }
-      toast.success(`Published ${succeeded} entry${succeeded !== 1 ? 's' : ''}`, { id: toastId })
-      table.resetRowSelection()
-    } catch {
-      toast.error('Failed to complete bulk publish', { id: toastId })
-    } finally {
-      setIsProcessing(false)
+      try {
+        const result = await publishEntry.mutateAsync({ id: entry.id, optimisticVersion: entry.version })
+        // PE-275: offline-queued commands resolve without reaching the
+        // server — counting them as published lied to the user.
+        if ((result as { status?: string } | undefined)?.status === 'queued') {
+          queued.push(entry.slug)
+        } else {
+          succeeded.push(entry.slug)
+        }
+      } catch {
+        failed.push(entry.slug)
+      }
     }
+    if (queued.length > 0 && succeeded.length === 0 && failed.length === 0) {
+      toast.info(`Queued ${queued.length} publish${queued.length !== 1 ? 'es' : ''} for offline sync — nothing reached the server yet`, {
+        id: toastId,
+      })
+    } else if (failed.length === 0 && succeeded.length > 0) {
+      toast.success(`Published ${succeeded.length} entr${succeeded.length !== 1 ? 'ies' : 'y'}`, {
+        id: toastId,
+      })
+      if (queued.length > 0) {
+        toast.info(`Queued ${queued.length} more for offline sync`, { id: toastId })
+      }
+      if (queued.length === 0) table.resetRowSelection()
+    } else if (succeeded.length === 0 && failed.length === 0 && queued.length === 0) {
+      // R42 PE-183: every selected row was skipped (wrong status) — a
+      // zero-action success toast reads as work done.
+      toast.info(`No entries changed — none were in a publishable state`, { id: toastId })
+    } else {
+      toast.error(
+        `Published ${succeeded.length} of ${selectedEntries.length}; failed: ${failed.join(', ')}`,
+        { id: toastId }
+      )
+    }
+    setIsProcessing(false)
   }
 
   const handleBulkUnpublish = async () => {
     if (selectedEntries.length === 0) return
     setIsProcessing(true)
     const toastId = toast.loading(`Unpublishing ${selectedEntries.length} entries...`)
-    try {
-      let succeeded = 0
-      for (const entry of selectedEntries) {
-        if (entry.status === 'published') {
-          await unpublishEntry.mutateAsync(entry.id)
-          succeeded++
+    const succeeded: string[] = []
+    const failed: string[] = []
+    const queued: string[] = [] // PE-275
+    for (const entry of selectedEntries) {
+      if (entry.status !== 'published') continue
+      try {
+        const result = await unpublishEntry.mutateAsync({ id: entry.id, optimisticVersion: entry.version })
+        if ((result as { status?: string } | undefined)?.status === 'queued') {
+          queued.push(entry.slug)
+        } else {
+          succeeded.push(entry.slug)
         }
+      } catch {
+        failed.push(entry.slug)
       }
-      toast.success(`Unpublished ${succeeded} entry${succeeded !== 1 ? 's' : ''}`, { id: toastId })
-      table.resetRowSelection()
-    } catch {
-      toast.error('Failed to complete bulk unpublish', { id: toastId })
-    } finally {
-      setIsProcessing(false)
     }
+    if (queued.length > 0 && succeeded.length === 0 && failed.length === 0) {
+      toast.info(`Queued ${queued.length} unpublish${queued.length !== 1 ? 'es' : ''} for offline sync — nothing reached the server yet`, {
+        id: toastId,
+      })
+    } else if (failed.length === 0 && succeeded.length > 0) {
+      toast.success(`Unpublished ${succeeded.length} entr${succeeded.length !== 1 ? 'ies' : 'y'}`, {
+        id: toastId,
+      })
+      if (queued.length > 0) {
+        toast.info(`Queued ${queued.length} more for offline sync`, { id: toastId })
+      }
+      if (queued.length === 0) table.resetRowSelection()
+    } else if (succeeded.length === 0 && failed.length === 0) {
+      // R42 PE-183: every selected row was skipped (wrong status) — a
+      // zero-action success toast reads as work done.
+      toast.info(`No entries changed — none were in a unpublishable state`, { id: toastId })
+    } else {
+      toast.error(
+        `Unpublished ${succeeded.length} of ${selectedEntries.length}; failed: ${failed.join(', ')}`,
+        { id: toastId }
+      )
+    }
+    setIsProcessing(false)
   }
 
   return (

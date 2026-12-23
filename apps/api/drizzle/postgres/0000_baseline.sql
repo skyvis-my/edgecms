@@ -816,92 +816,28 @@ CREATE TABLE IF NOT EXISTS "usage_daily" (
 -- <<< end 0035_usage_daily.sql
 
 -- >>> begin 0036_fts5_virtual_table.sql
--- Standalone FTS5 Virtual Table for BM25 lexical full-text search
-CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(
-  entry_id UNINDEXED,
-  tenant_id UNINDEXED,
-  collection_id UNINDEXED,
-  locale UNINDEXED,
-  title,
-  body,
-  tokenize='porter unicode61 remove_diacritics 2'
-);
+-- FTS5 virtual table skipped for Postgres (runtime FTS degrades gracefully without it);
 --> statement-breakpoint
 -- <<< end 0036_fts5_virtual_table.sql
 
--- >>> begin 0037_linked_environments.sql
--- Linked environments for cross-environment diffing and data push (e.g. dev -> production)
-CREATE TABLE IF NOT EXISTS "linked_environments" (
-  "id" text PRIMARY KEY NOT NULL,
-  "tenantId" text DEFAULT 'global' NOT NULL,
-  "name" text NOT NULL,
-  "slug" text NOT NULL,
-  "targetUrl" text NOT NULL,
-  "apiKey" text NOT NULL,
-  "targetTenantSlug" text,
-  "createdAt" text NOT NULL,
-  "updatedAt" text NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "linked_environments_tenant_slug_unique" ON "linked_environments" ("tenantId", "slug");
---> statement-breakpoint
--- <<< end 0037_linked_environments.sql
-
--- >>> begin 0038_content_releases.sql
--- Atomic Edge Promote: immutable content releases + channel pointers + locale cascades
-CREATE TABLE IF NOT EXISTS "content_releases" (
-  "id" text PRIMARY KEY NOT NULL,
-  "tenantId" text DEFAULT 'global' NOT NULL,
-  "label" text NOT NULL,
-  "kvKey" text NOT NULL,
-  "entryCount" integer DEFAULT 0 NOT NULL,
-  "collectionCount" integer DEFAULT 0 NOT NULL,
-  "contentHash" text NOT NULL,
-  "createdBy" text,
-  "createdAt" text NOT NULL,
-  "notes" text
-);
---> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "content_releases_tenant_created_idx" ON "content_releases" ("tenantId", "createdAt");
---> statement-breakpoint
-CREATE TABLE IF NOT EXISTS "channel_pointers" (
-  "id" text PRIMARY KEY NOT NULL,
-  "tenantId" text DEFAULT 'global' NOT NULL,
-  "channel" text NOT NULL,
-  "releaseId" text NOT NULL,
-  "previousReleaseId" text,
-  "updatedBy" text,
-  "updatedAt" text NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "channel_pointers_tenant_channel_unique" ON "channel_pointers" ("tenantId", "channel");
---> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "channel_pointers_release_idx" ON "channel_pointers" ("releaseId");
---> statement-breakpoint
-CREATE TABLE IF NOT EXISTS "locale_cascades" (
-  "id" text PRIMARY KEY NOT NULL,
-  "tenantId" text DEFAULT 'global' NOT NULL,
-  "locale" text NOT NULL,
-  "chain" text NOT NULL,
-  "updatedAt" text NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "locale_cascades_tenant_locale_unique" ON "locale_cascades" ("tenantId", "locale");
---> statement-breakpoint
--- <<< end 0038_content_releases.sql
-
--- >>> begin 0039_d1_performance_indexes.sql
+-- >>> begin 0037_d1_performance_indexes.sql
 -- D1 Performance Indexes & Schema Cleanup
 CREATE INDEX IF NOT EXISTS "entries_collection_created_at_idx" ON "entries" ("collectionId", "createdAt");
 CREATE INDEX IF NOT EXISTS "audit_log_timestamp_idx" ON "audit_log" ("timestamp");
 CREATE INDEX IF NOT EXISTS "session_expires_at_idx" ON "session" ("expiresAt");
 CREATE INDEX IF NOT EXISTS "processed_commands_tenant_executed_at_idx" ON "processed_commands" ("tenantScope", "executedAt");
 --> statement-breakpoint
--- <<< end 0039_d1_performance_indexes.sql
+-- <<< end 0037_d1_performance_indexes.sql
 
--- >>> begin 0040_legal_acceptances.sql
--- SU-04 / GDPR+PDPA: record ToS / privacy / DPA acceptances per user+version.
--- Additive only. Signup UI wiring remains Planned; API hooks are ready.
+-- >>> begin 0038_cache_tags_age.sql
+CREATE INDEX IF NOT EXISTS "cache_tags_created_at_idx" ON "cache_tags" ("createdAt");
+--> statement-breakpoint
+-- <<< end 0038_cache_tags_age.sql
+
+-- >>> begin 0039_legal_acceptances.sql
+-- Record ToS / privacy / DPA acceptances per user+version (parity with SAAS 0040).
+-- Additive only. Hand-written like 0026-0038: this repo's journal stops at idx 25
+-- and migrations are applied by directory scan, so "db:generate" is not safe here.
 CREATE TABLE IF NOT EXISTS "legal_acceptances" (
   "id" text PRIMARY KEY NOT NULL,
   "userId" text NOT NULL,
@@ -917,247 +853,24 @@ CREATE UNIQUE INDEX IF NOT EXISTS "legal_acceptances_user_document_version_uniqu
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "legal_acceptances_user_id_idx" ON "legal_acceptances" ("userId");
 --> statement-breakpoint
--- <<< end 0040_legal_acceptances.sql
+-- <<< end 0039_legal_acceptances.sql
 
--- >>> begin 0041_content_components.sql
-CREATE TABLE IF NOT EXISTS "content_components" (
-  "id" text PRIMARY KEY NOT NULL,
-  "tenantId" text NOT NULL DEFAULT 'global',
-  "name" text NOT NULL,
-  "slug" text NOT NULL,
-  "category" text NOT NULL DEFAULT 'general',
-  "description" text,
-  "icon" text,
-  "fields" text NOT NULL,
-  "createdAt" text NOT NULL,
-  "updatedAt" text NOT NULL
+-- >>> begin 0040_dead_deliveries.sql
+-- Dead-letter deliveries: durable record of queue messages that exhausted
+-- retries (final shape; MAIN parity 0034+0037 combined for fresh forks).
+CREATE TABLE IF NOT EXISTS "dead_deliveries" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "queue" TEXT NOT NULL,
+  "payload" TEXT NOT NULL,
+  "error" TEXT,
+  "attempts" INTEGER,
+  "created_at" INTEGER NOT NULL,
+  "tenant_id" TEXT
 );
+CREATE INDEX IF NOT EXISTS "dead_deliveries_queue_created_idx" ON "dead_deliveries" ("queue", "created_at");
+CREATE INDEX IF NOT EXISTS "dead_deliveries_tenant_id_idx" ON "dead_deliveries" ("tenant_id");
 --> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "content_components_tenant_slug_unique"
-  ON "content_components" ("tenantId", "slug");
---> statement-breakpoint
--- <<< end 0041_content_components.sql
-
--- >>> begin 0042_assets_editorial_metadata.sql
--- P1-6: persist editorial media metadata + private flag on assets.
-ALTER TABLE "assets" ADD COLUMN "alt_text" text;
---> statement-breakpoint
-ALTER TABLE "assets" ADD COLUMN "caption" text;
---> statement-breakpoint
-ALTER TABLE "assets" ADD COLUMN "credit" text;
---> statement-breakpoint
-ALTER TABLE "assets" ADD COLUMN "focal_x" real;
---> statement-breakpoint
-ALTER TABLE "assets" ADD COLUMN "focal_y" real;
---> statement-breakpoint
-ALTER TABLE "assets" ADD COLUMN "is_private" integer NOT NULL DEFAULT 0;
---> statement-breakpoint
--- <<< end 0042_assets_editorial_metadata.sql
-
--- >>> begin 0043_content_api_tokens.sql
--- Server-scoped Content API read tokens (P1-8): hash-at-rest, tenant + collection scope.
-CREATE TABLE IF NOT EXISTS "content_api_tokens" (
-  "id" text PRIMARY KEY NOT NULL,
-  "tenantId" text DEFAULT 'global' NOT NULL,
-  "name" text NOT NULL,
-  "tokenPrefix" text NOT NULL,
-  "tokenHash" text NOT NULL,
-  "collectionsJson" text DEFAULT '"*"' NOT NULL,
-  "expiresAt" integer,
-  "revokedAt" integer,
-  "createdBy" text,
-  "createdAt" integer NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "content_api_tokens_token_hash_unique" ON "content_api_tokens" ("tokenHash");
---> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "content_api_tokens_tenant_prefix_idx" ON "content_api_tokens" ("tenantId", "tokenPrefix");
---> statement-breakpoint
--- <<< end 0043_content_api_tokens.sql
-
--- >>> begin 0044_release_approval.sql
--- Thin approval gate (Exceed P1-5): approvedForRelease before published promote
-ALTER TABLE "content_releases" ADD COLUMN "approvedForRelease" integer DEFAULT 0 NOT NULL;
---> statement-breakpoint
-ALTER TABLE "content_releases" ADD COLUMN "approvedBy" text;
---> statement-breakpoint
-ALTER TABLE "content_releases" ADD COLUMN "approvedAt" text;
---> statement-breakpoint
--- <<< end 0044_release_approval.sql
-
--- >>> begin 0045_release_scheduled_promote.sql
--- P1-4: schedule channel promote against an immutable release snapshot.
--- scheduledPromoteAt flips the channel pointer; never re-materializes live draft.
-ALTER TABLE "content_releases" ADD COLUMN "scheduledPromoteAt" text;
---> statement-breakpoint
-ALTER TABLE "content_releases" ADD COLUMN "scheduledPromoteChannel" text;
---> statement-breakpoint
-ALTER TABLE "content_releases" ADD COLUMN "scheduledPromoteStatus" text;
---> statement-breakpoint
-ALTER TABLE "content_releases" ADD COLUMN "scheduledPromoteBy" text;
---> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "content_releases_scheduled_promote_idx"
-  ON "content_releases" ("scheduledPromoteStatus", "scheduledPromoteAt");
---> statement-breakpoint
--- <<< end 0045_release_scheduled_promote.sql
-
--- >>> begin 0046_multi_stage_approval.sql
--- Multi-stage release approval (named stages, approver groups, parallel lanes).
--- Extends thin approvedForRelease (0044); required stages gate published promote.
-
-CREATE TABLE "approval_workflows" (
-	"id" text PRIMARY KEY NOT NULL,
-	"tenantId" text DEFAULT 'global' NOT NULL,
-	"name" text NOT NULL,
-	"slug" text NOT NULL,
-	"isActive" integer DEFAULT 1 NOT NULL,
-	"createdAt" text NOT NULL,
-	"updatedAt" text NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX "approval_workflows_tenant_slug_unique" ON "approval_workflows" ("tenantId","slug");
---> statement-breakpoint
-CREATE INDEX "approval_workflows_tenant_active_idx" ON "approval_workflows" ("tenantId","isActive");
---> statement-breakpoint
-CREATE TABLE "approval_stages" (
-	"id" text PRIMARY KEY NOT NULL,
-	"workflowId" text NOT NULL,
-	"tenantId" text DEFAULT 'global' NOT NULL,
-	"name" text NOT NULL,
-	"slug" text NOT NULL,
-	"sortOrder" integer DEFAULT 0 NOT NULL,
-	"laneKey" text DEFAULT 'default' NOT NULL,
-	"required" integer DEFAULT 1 NOT NULL,
-	"createdAt" text NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX "approval_stages_workflow_slug_unique" ON "approval_stages" ("workflowId","slug");
---> statement-breakpoint
-CREATE INDEX "approval_stages_workflow_order_idx" ON "approval_stages" ("workflowId","sortOrder","laneKey");
---> statement-breakpoint
-CREATE TABLE "approval_stage_approvers" (
-	"id" text PRIMARY KEY NOT NULL,
-	"stageId" text NOT NULL,
-	"tenantId" text DEFAULT 'global' NOT NULL,
-	"kind" text NOT NULL,
-	"ref" text NOT NULL,
-	"createdAt" text NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX "approval_stage_approvers_unique" ON "approval_stage_approvers" ("stageId","kind","ref");
---> statement-breakpoint
-CREATE INDEX "approval_stage_approvers_stage_idx" ON "approval_stage_approvers" ("stageId");
---> statement-breakpoint
-CREATE TABLE "release_stage_approvals" (
-	"id" text PRIMARY KEY NOT NULL,
-	"releaseId" text NOT NULL,
-	"stageId" text NOT NULL,
-	"tenantId" text DEFAULT 'global' NOT NULL,
-	"workflowId" text NOT NULL,
-	"status" text DEFAULT 'pending' NOT NULL,
-	"decidedBy" text,
-	"decidedAt" text,
-	"note" text,
-	"createdAt" text NOT NULL,
-	"updatedAt" text NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX "release_stage_approvals_unique" ON "release_stage_approvals" ("releaseId","stageId");
---> statement-breakpoint
-CREATE INDEX "release_stage_approvals_tenant_status_idx" ON "release_stage_approvals" ("tenantId","status");
---> statement-breakpoint
-CREATE INDEX "release_stage_approvals_release_idx" ON "release_stage_approvals" ("releaseId");
---> statement-breakpoint
--- <<< end 0046_multi_stage_approval.sql
-
--- >>> begin 0046_promote_purge_outbox.sql
--- Durable Cache-Tag re-purge outbox after failed post-CAS promote/rollback purge.
--- CAS pointer flip remains source of truth; this only repairs stale edge cache.
-CREATE TABLE IF NOT EXISTS "promote_purge_outbox" (
-  "id" TEXT PRIMARY KEY,
-  "tenant_id" TEXT NOT NULL DEFAULT 'global',
-  "channel" TEXT NOT NULL,
-  "release_id" TEXT NOT NULL,
-  "previous_release_id" TEXT,
-  "reason" TEXT NOT NULL,
-  "tags_json" TEXT NOT NULL,
-  "dedupe_key" TEXT NOT NULL UNIQUE,
-  "status" TEXT NOT NULL DEFAULT 'pending',
-  "attempts" INTEGER NOT NULL DEFAULT 0,
-  "last_error" TEXT,
-  "next_attempt_at" TEXT,
-  "created_at" TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS "promote_purge_outbox_status_next_attempt_idx"
-  ON "promote_purge_outbox" ("status", "next_attempt_at");
---> statement-breakpoint
--- <<< end 0046_promote_purge_outbox.sql
-
--- >>> begin 0047_approval_magic_tokens.sql
--- One-time email magic-link tokens for stage approve (SHA-256 hash only; plaintext in email).
--- TTL + single-use; revoked on stage reject / expiry.
-
-CREATE TABLE "approval_magic_tokens" (
-	"id" text PRIMARY KEY NOT NULL,
-	"tokenHash" text NOT NULL,
-	"tenantId" text DEFAULT 'global' NOT NULL,
-	"releaseId" text NOT NULL,
-	"stageId" text NOT NULL,
-	"userId" text NOT NULL,
-	"email" text NOT NULL,
-	"expiresAt" integer NOT NULL,
-	"usedAt" integer,
-	"revokedAt" integer,
-	"createdAt" integer NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX "approval_magic_tokens_hash_unique" ON "approval_magic_tokens" ("tokenHash");
---> statement-breakpoint
-CREATE INDEX "approval_magic_tokens_release_stage_user_idx" ON "approval_magic_tokens" ("releaseId","stageId","userId");
---> statement-breakpoint
-CREATE INDEX "approval_magic_tokens_tenant_expires_idx" ON "approval_magic_tokens" ("tenantId","expiresAt");
---> statement-breakpoint
--- <<< end 0047_approval_magic_tokens.sql
-
--- >>> begin 0048_tenant_public_abac.sql
--- Per-tenant public-plane ABAC switch (SecOps default-on without Worker redeploy).
--- Off by default so CDN-anonymous reads stay available until a host or tenant enables it.
--- Empty / null grants with enabled=1 → default-deny when delivery attributes are present.
-ALTER TABLE "tenants" ADD COLUMN "publicAbacEnabled" INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE "tenants" ADD COLUMN "publicAbacGrants" TEXT;
---> statement-breakpoint
--- <<< end 0048_tenant_public_abac.sql
-
--- >>> begin 0049_admin_api_tokens.sql
--- Long-lived admin API tokens (eca_…): hash-at-rest, tenant + scope (read/full/custom).
-CREATE TABLE IF NOT EXISTS "admin_api_tokens" (
-  "id" text PRIMARY KEY NOT NULL,
-  "tenantId" text DEFAULT 'global' NOT NULL,
-  "name" text NOT NULL,
-  "tokenPrefix" text NOT NULL,
-  "tokenHash" text NOT NULL,
-  "scope" text NOT NULL,
-  "subjectsJson" text,
-  "expiresAt" integer,
-  "revokedAt" integer,
-  "createdBy" text,
-  "createdAt" integer NOT NULL
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "admin_api_tokens_token_hash_unique" ON "admin_api_tokens" ("tokenHash");
---> statement-breakpoint
-CREATE INDEX IF NOT EXISTS "admin_api_tokens_tenant_prefix_idx" ON "admin_api_tokens" ("tenantId", "tokenPrefix");
---> statement-breakpoint
--- <<< end 0049_admin_api_tokens.sql
-
--- >>> begin 0050_tenant_users_custom_role.sql
--- Assignable custom role row on tenant memberships (RBAC depth toward Strapi).
--- Coarse "role" stays the membership floor; "customRoleId" binds stored permission subjects.
-ALTER TABLE "tenant_users" ADD "customRoleId" text REFERENCES "roles"("id") ON DELETE SET NULL;
---> statement-breakpoint
-CREATE INDEX "tenant_users_custom_role_id_idx" ON "tenant_users" ("customRoleId");
---> statement-breakpoint
--- <<< end 0050_tenant_users_custom_role.sql
+-- <<< end 0040_dead_deliveries.sql
 
 -- >>> deferred foreign keys
 ALTER TABLE "account" ADD CONSTRAINT "fk_account_userId_1" FOREIGN KEY ("userId") REFERENCES "user" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
@@ -1206,21 +919,7 @@ ALTER TABLE "signup_invites" ADD CONSTRAINT "fk_signup_invites_createdBy_22" FOR
 --> statement-breakpoint
 ALTER TABLE "signup_invites" ADD CONSTRAINT "fk_signup_invites_usedBy_23" FOREIGN KEY ("usedBy") REFERENCES "user" ("id") ON UPDATE NO ACTION ON DELETE SET NULL;
 --> statement-breakpoint
-ALTER TABLE "channel_pointers" ADD CONSTRAINT "fk_channel_pointers_releaseId_24" FOREIGN KEY ("releaseId") REFERENCES "content_releases" ("id") ON DELETE RESTRICT;
---> statement-breakpoint
-ALTER TABLE "legal_acceptances" ADD CONSTRAINT "fk_legal_acceptances_userId_25" FOREIGN KEY ("userId") REFERENCES "user" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
---> statement-breakpoint
-ALTER TABLE "approval_stages" ADD CONSTRAINT "fk_approval_stages_workflowId_26" FOREIGN KEY ("workflowId") REFERENCES "approval_workflows" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
---> statement-breakpoint
-ALTER TABLE "approval_stage_approvers" ADD CONSTRAINT "fk_approval_stage_approvers_stageId_27" FOREIGN KEY ("stageId") REFERENCES "approval_stages" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
---> statement-breakpoint
-ALTER TABLE "release_stage_approvals" ADD CONSTRAINT "fk_release_stage_approvals_releaseId_28" FOREIGN KEY ("releaseId") REFERENCES "content_releases" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
---> statement-breakpoint
-ALTER TABLE "release_stage_approvals" ADD CONSTRAINT "fk_release_stage_approvals_stageId_29" FOREIGN KEY ("stageId") REFERENCES "approval_stages" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
---> statement-breakpoint
-ALTER TABLE "approval_magic_tokens" ADD CONSTRAINT "fk_approval_magic_tokens_releaseId_30" FOREIGN KEY ("releaseId") REFERENCES "content_releases" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
---> statement-breakpoint
-ALTER TABLE "approval_magic_tokens" ADD CONSTRAINT "fk_approval_magic_tokens_stageId_31" FOREIGN KEY ("stageId") REFERENCES "approval_stages" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
+ALTER TABLE "legal_acceptances" ADD CONSTRAINT "fk_legal_acceptances_userId_24" FOREIGN KEY ("userId") REFERENCES "user" ("id") ON UPDATE NO ACTION ON DELETE CASCADE;
 --> statement-breakpoint
 -- <<< deferred foreign keys
 

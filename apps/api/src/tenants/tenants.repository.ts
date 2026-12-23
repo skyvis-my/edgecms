@@ -83,14 +83,17 @@ const CORE_TENANT_COLUMNS = {
 
 async function listTenantsWithLegacySchemaFallback(
   db: Database,
-  limit: number
+  limit: number,
+  // R40 PE-34/PE-16: offset paging so fleet sweeps reach tenants past
+  // the first 100 instead of silently never visiting them.
+  offset = 0
 ): Promise<TenantRow[]> {
   try {
-    return await db.select().from(tenants).limit(limit).all()
+    return await db.select().from(tenants).limit(limit).offset(offset).all()
   } catch (error) {
     if (!isMissingOptionalTenantColumnsError(error)) throw error
     const rows = await db.select(CORE_TENANT_COLUMNS).from(tenants).all()
-    return rows.map(withDefaultTenantColumns)
+    return rows.map(withDefaultTenantColumns).slice(offset, offset + limit)
   }
 }
 
@@ -110,9 +113,16 @@ async function findTenantWithLegacySchemaFallback(
 }
 
 export const tenantsRepository = {
-  async findAll(db: Database, options: { limit?: number } = {}): Promise<TenantRow[]> {
+  async findAll(
+    db: Database,
+    options: { limit?: number; offset?: number } = {}
+  ): Promise<TenantRow[]> {
     const limit = Math.min(100, Math.max(1, options.limit ?? 100))
-    return listTenantsWithLegacySchemaFallback(db, limit)
+    const offset =
+      options.offset !== undefined && Number.isFinite(options.offset) && options.offset > 0
+        ? Math.floor(options.offset)
+        : 0
+    return listTenantsWithLegacySchemaFallback(db, limit, offset)
   },
 
   async findAllWithUserCount(db: Database, options: { limit?: number } = {}): Promise<TenantWithUserCount[]> {
@@ -186,16 +196,45 @@ export const tenantsRepository = {
     return rows.length > 0
   },
 
-  async findUserTenants(db: Database, userId: string): Promise<TenantRow[]> {
+  async findUserTenants(
+    db: Database,
+    userId: string
+  ): Promise<Array<TenantRow & { role: string }>> {
     const results = await db
-      .select({ tenant: tenants })
+      .select({ tenant: tenants, role: tenantUsers.role })
       .from(tenantUsers)
       .innerJoin(tenants, eq(tenantUsers.tenantId, tenants.id))
       .where(eq(tenantUsers.userId, userId))
       .limit(100)
       .all()
 
-    return results.map((r) => r.tenant)
+    // Membership role rides along so callers (e.g. /me/tenants) can derive
+    // the caller's tenant role without the super-admin tenant-detail route.
+    return results.map((r) => ({ ...r.tenant, role: r.role }))
+  },
+
+
+  /**
+   * Trimmed membership projection for /me/tenants (MAIN parity): id/name/
+   * slug/status + caller role only. The full TenantRow (targetUrl, CORS,
+   * feature flags) must not leak to every member via findUserTenants.
+   */
+  async listMembershipsWithStatus(
+    db: Database,
+    userId: string
+  ): Promise<Array<Pick<TenantRow, 'id' | 'name' | 'slug' | 'status'> & { role: string }>> {
+    return db
+      .select({
+        id: tenants.id,
+        name: tenants.name,
+        slug: tenants.slug,
+        status: tenants.status,
+        role: tenantUsers.role,
+      })
+      .from(tenantUsers)
+      .innerJoin(tenants, eq(tenants.id, tenantUsers.tenantId))
+      .where(eq(tenantUsers.userId, userId))
+      .orderBy(tenants.slug)
   },
 
   async findTenantUsers(db: Database, tenantId: string): Promise<TenantUserRow[]> {
@@ -217,6 +256,29 @@ export const tenantsRepository = {
       .all()
 
     return rows
+  },
+
+  /**
+   * R7 P1 (MAIN parity): resolve an invite target given as either a user
+   * id or an email to the canonical user id. The admin invite dialog
+   * sends the typed email as `userId`; inserting it verbatim violated
+   * the FK (or created a phantom row invisible to inner joins).
+   */
+  async findUserIdByIdOrEmail(db: Database, value: string): Promise<string | null> {
+    const trimmed = value.trim()
+    if (!trimmed) return null
+    const byId = await db
+      .select({ id: user.id })
+      .from(user)
+      .where(eq(user.id, trimmed))
+      .limit(1)
+    if (byId[0]?.id) return byId[0].id
+    const rows = await db
+      .select({ id: user.id })
+      .from(user)
+      .where(sql`lower(${user.email}) = lower(${trimmed})`)
+      .limit(1)
+    return rows[0]?.id ?? null
   },
 
   async findTenantUser(
@@ -257,6 +319,29 @@ export const tenantsRepository = {
       throw new Error('Failed to add user to tenant: insert returned no rows')
     }
     return row
+  },
+
+/** R13 P1-4: current membership role keyed by tenant id (last-owner guard). */
+  async findMembershipRoleByTenantId(
+    db: Database,
+    tenantId: string,
+    userId: string
+  ): Promise<string | undefined> {
+    const rows = await db
+      .select({ role: tenantUsers.role })
+      .from(tenantUsers)
+      .where(and(eq(tenantUsers.tenantId, tenantId), eq(tenantUsers.userId, userId)))
+      .limit(1)
+    return rows[0]?.role ?? undefined
+  },
+
+  /** R13 P1-4: number of owners a tenant currently has (last-owner guard). */
+  async countTenantOwners(db: Database, tenantId: string): Promise<number> {
+    const rows = await db
+      .select({ value: count() })
+      .from(tenantUsers)
+      .where(and(eq(tenantUsers.tenantId, tenantId), eq(tenantUsers.role, 'owner')))
+    return Number(rows[0]?.value ?? 0)
   },
 
   async removeUserFromTenant(db: Database, tenantId: string, userId: string): Promise<boolean> {

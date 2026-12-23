@@ -1,5 +1,5 @@
 import { Check, ChevronsUpDown } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,7 +13,8 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useCollection } from '@/features/collections/api/collections-api'
-import { useEntries } from '../api/entries-api'
+import { QueryErrorState } from '@/components/query-error-state'
+import { type Entry, useEntries, useEntriesByIds } from '../api/entries-api'
 import type { RelationType } from '../api/relations-api'
 
 type RelationPickerProps = {
@@ -31,26 +32,53 @@ export function RelationPicker({
 }: RelationPickerProps) {
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  // R41 PE-89: debounce the server search (was one request per keystroke)
+  // and page past the first 100 matches with an explicit Load more.
+  const [debouncedQuery, setDebouncedQuery] = useState('')
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQuery(searchQuery.trim()), 250)
+    return () => clearTimeout(timer)
+  }, [searchQuery])
+  const [page, setPage] = useState(1)
+  useEffect(() => {
+    setPage(1)
+  }, [debouncedQuery, targetCollectionId])
 
   const { data: targetCollection } = useCollection(targetCollectionId)
 
-  const { data: entriesResponse, isLoading } = useEntries({
+  const { data: entriesResponse, isLoading, isError, refetch } = useEntries({
     collectionId: targetCollectionId,
-    perPage: 100, // Large enough to show most collections
+    // Scope to published targets: linking a draft created a relation
+    // public populate can never surface.
+    status: 'published',
+    perPage: 100,
+    page,
+    q: debouncedQuery || undefined,
   })
 
-  const entries = entriesResponse?.data || []
-
-  const filteredEntries = entries.filter((entry) => {
-    const searchLower = searchQuery.toLowerCase()
-    if (entry.slug.toLowerCase().includes(searchLower)) return true
-    for (const value of Object.values(entry.data)) {
-      if (typeof value === 'string' && value.toLowerCase().includes(searchLower)) {
-        return true
-      }
-    }
-    return false
+  // Accumulate pages by content signature (render-phase derived state).
+  const pageRows = entriesResponse?.data ?? []
+  const pageSignature = `${page}|${pageRows.map((e) => e.id).join(',')}`
+  const [accumulated, setAccumulated] = useState<{ sig: string; entries: Entry[] }>({
+    sig: '',
+    entries: [],
   })
+  if (pageSignature !== accumulated.sig) {
+    const seen = new Set(page === 1 ? [] : accumulated.entries.map((e) => e.id))
+    setAccumulated({
+      sig: pageSignature,
+      entries:
+        page === 1
+          ? pageRows
+          : [...accumulated.entries, ...pageRows.filter((e) => !seen.has(e.id))],
+    })
+  }
+  const entries = accumulated.sig === pageSignature ? accumulated.entries : pageRows
+  const hasMore = entriesResponse?.meta?.pagination?.hasMore ?? false
+
+  // Selected entries outside the fetched page still need labels (was: raw UUID).
+  const { data: selectedEntries = [] } = useEntriesByIds(selectedEntryIds)
+
 
   const handleSelect = (entryId: string) => {
     onSelect(entryId)
@@ -60,7 +88,8 @@ export function RelationPicker({
   }
 
   const getEntryDisplayText = (entryId: string) => {
-    const entry = entries.find((e) => e.id === entryId)
+    const entry =
+      entries.find((e) => e.id === entryId) ?? selectedEntries.find((e) => e.id === entryId)
     if (!entry) return entryId
 
     const textField = Object.values(entry.data).find((val) => typeof val === 'string')
@@ -96,10 +125,16 @@ export function RelationPicker({
             onValueChange={setSearchQuery}
           />
           <CommandList>
-            <CommandEmpty>{isLoading ? 'Loading entries...' : 'No entries found.'}</CommandEmpty>
+            {/* R5 P2 #55 (MAIN parity): a failed fetch must not render as
+                an empty result set. */}
+            {isError ? (
+              <QueryErrorState message='Could not load entries for this collection.' onRetry={() => void refetch()} />
+            ) : (
+              <CommandEmpty>{isLoading ? 'Loading entries...' : 'No entries found.'}</CommandEmpty>
+            )}
             <CommandGroup>
               <ScrollArea className='h-[300px]'>
-                {filteredEntries.map((entry) => {
+                {entries.map((entry) => {
                   const isSelected = selectedEntryIds.includes(entry.id)
                   const displayText = getEntryDisplayText(entry.id)
 
@@ -129,6 +164,19 @@ export function RelationPicker({
                 })}
               </ScrollArea>
             </CommandGroup>
+            {hasMore && (
+              <div className='p-2'>
+                <Button
+                  type='button'
+                  variant='outline'
+                  className='w-full'
+                  onClick={() => setPage((p) => p + 1)}
+                  disabled={isLoading}
+                >
+                  {isLoading ? 'Loading...' : 'Load more'}
+                </Button>
+              </div>
+            )}
           </CommandList>
         </Command>
       </PopoverContent>

@@ -70,10 +70,10 @@ describe('Entries', () => {
     const view = await renderEntries()
 
     expect(view.getByText('Entries')).toBeInTheDocument()
-    expect(view.getByText(/entries found/i)).toBeInTheDocument()
+    expect(view.queryByText(/entries found/i)).toBeNull()
   })
 
-  it('renders entries in a table with inline details and row actions when data is loaded', async () => {
+  it('renders entries in a table with one title and an actions menu per entry when data is loaded', async () => {
     const mockCollection = {
       id: 'test-collection-id',
       name: 'Blog Posts',
@@ -126,11 +126,12 @@ describe('Entries', () => {
     const view = await renderEntries()
 
     expect(view.getByRole('table')).toBeInTheDocument()
-    expect(view.getAllByText('entry-1').length).toBeGreaterThan(0)
-    expect(view.getAllByText('entry-2').length).toBeGreaterThan(0)
-    expect(view.getAllByText(/version/i)).toHaveLength(2)
-    expect(view.getAllByRole('link', { name: /edit/i })).toHaveLength(2)
-    expect(view.getAllByRole('button', { name: /delete/i })).toHaveLength(2)
+    expect(view.getByRole('link', { name: 'Entry 1 title' })).toBeInTheDocument()
+    expect(view.getByRole('link', { name: 'Entry 2 title' })).toBeInTheDocument()
+    expect(view.queryByText('entry-1')).toBeNull()
+    expect(view.queryByText(/version/i)).toBeNull()
+    expect(view.getAllByRole('button', { name: /Actions for entry-/i })).toHaveLength(2)
+    expect(view.queryByRole('button', { name: /delete/i })).toBeNull()
     expect(view.getByText((text) => text.includes('Blog Posts'))).toBeInTheDocument()
   })
 
@@ -157,7 +158,7 @@ describe('Entries', () => {
 
     const view = await renderEntries()
 
-    expect(view.getByText('Create new entry')).toBeInTheDocument()
+    expect(view.getByText('New entry')).toBeInTheDocument()
   })
 
   it('displays empty state when no entries', async () => {
@@ -214,7 +215,7 @@ describe('Entries', () => {
 
     const view = await renderEntries()
 
-    expect(view.getByText('Back to Content Manager')).toBeInTheDocument()
+    expect(view.getByText('Collections')).toBeInTheDocument()
   })
 
   it('passes URL search filters and pagination to entries query', async () => {
@@ -240,7 +241,8 @@ describe('Entries', () => {
 
     expect(mockedUseEntries).toHaveBeenCalledWith({
       collectionId: 'test-collection-id',
-      collectionSlug: 'test-collection-id',
+      collectionSlug: 'blog-posts',
+      enabled: true,
       page: 2,
       perPage: 20,
       status: 'published',
@@ -269,7 +271,7 @@ describe('Entries', () => {
     const view = await renderEntries()
 
     expect(view.getByRole('button', { name: /status/i })).toBeInTheDocument()
-    expect(view.getByRole('link', { name: /create new entry/i })).toBeInTheDocument()
+    expect(view.getByRole('link', { name: /^new entry$/i })).toBeInTheDocument()
   })
 
   it('renders entries even when pagination metadata is missing', async () => {

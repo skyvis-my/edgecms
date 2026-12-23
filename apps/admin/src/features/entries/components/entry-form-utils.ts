@@ -34,7 +34,10 @@ export function buildEntryFormDefaults(
     return {
       slug: entry.slug,
       status: entry.status,
-      data: entry.data as Record<string, unknown>,
+      data: {
+        ...Object.fromEntries(collection.fields.map(field => [field.name, undefined])),
+        ...entry.data,
+      },
     }
   }
 
@@ -55,10 +58,6 @@ export function getDraftConflictWarning(
     localVersion: entry.version,
     remoteVersion: entry.serverDraftVersion,
   })
-}
-
-export function resolveEntryLabel(watchedSlug?: string, entrySlug?: string): string {
-  return watchedSlug || entrySlug || 'New entry'
 }
 
 export function previewLayoutClass(showLivePreview: boolean): string {

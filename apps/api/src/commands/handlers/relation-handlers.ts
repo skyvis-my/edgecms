@@ -50,15 +50,9 @@ export const handleLinkRelation: CommandHandler = async (ctx, payload) => {
         entityType: 'relation',
         entityId: result.data.id,
         action: 'link',
-        changes: {
-          sourceEntryId,
-          targetEntryId,
-          sourceCollectionId,
-          targetCollectionId,
-          relationType,
-          fieldName,
-          sortOrder: sortOrder ?? 0,
-        },
+        // R5 P2 #41: full relation row (old hand-built changes omitted `id`,
+        // so sync pull upserts keyed on undefined and dropped the row).
+        changes: result.data as unknown as Record<string, unknown>,
       },
     ],
   }

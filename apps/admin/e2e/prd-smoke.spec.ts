@@ -10,7 +10,9 @@ import {
   commandsHandler,
   createEntryHandler,
   deleteEntryHandler,
+  updateEntryHandler,
   entriesListHandler,
+  entryDetailHandler,
   installMockApi,
   publicEntryHandler,
   resourceListHandler,
@@ -212,6 +214,7 @@ const buildInitialState = (): MockState => {
 const commandHandlers: CommandHandlers = {
   createEntry: createEntryHandler({ honorRequestedStatus: true }),
   deleteEntry: deleteEntryHandler,
+  updateEntry: updateEntryHandler,
   publishNow: statusTransitionHandler('published'),
   cancelSchedule: statusTransitionHandler('draft'),
 }
@@ -229,6 +232,7 @@ async function setupMockApi(page: Page, state: MockState) {
       resourceListHandler('/admin/collections', (core) => core.collections),
       collectionDetailHandler,
       entriesListHandler,
+      entryDetailHandler,
       commandsHandler(state, commandHandlers),
       syncPushHandler(state, commandHandlers),
       syncPullHandler,
@@ -282,21 +286,30 @@ test('smoke: entries CRUD flow (create + delete)', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
 
   await expect(page.getByRole('heading', { name: 'Posts' })).toBeVisible()
-  await page.getByRole('link', { name: 'Create new entry' }).click()
+  await page.getByRole('link', { name: 'New entry' }).click()
 
-  await page.getByLabel(/title/i).fill('Smoke Entry')
-  await page.getByRole('textbox', { name: 'Slug' }).fill('smoke-entry')
+  await page.getByRole('textbox', { name: /^title/i }).fill('Smoke Entry')
+  await page.getByText('Entry details', { exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Slug' })).toHaveValue('smoke-entry')
   await page.getByRole('button', { name: 'Save' }).click()
-  await page.getByRole('link', { name: 'Back to Entries' }).click()
+  await expect(page).toHaveURL(/\/entries\/entry-3\/?$/)
+  const title = page.getByRole('textbox', { name: /^title/i })
+  await expect(title).toHaveValue('Smoke Entry')
+  await title.fill('Smoke Entry revised')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('Entry updated successfully')).toBeVisible()
+  await expect(page.getByText('Unsaved', { exact: true })).toHaveCount(0)
+  await page.getByRole('main').getByRole('link', { name: 'Posts', exact: true }).click()
 
   await expect(page).toHaveURL(/\/tenants\/acme\/collections\/posts\/entries/)
-  await expect(page.getByText('smoke-entry').first()).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Smoke Entry' }).first()).toBeVisible()
 
-  const created = page.getByRole('row').filter({ hasText: 'smoke-entry' })
-  await created.getByRole('button', { name: 'Delete', exact: true }).click()
+  const created = page.getByRole('row').filter({ hasText: 'Smoke Entry' })
+  await created.getByRole('button', { name: /Actions for/ }).press('Enter')
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).press('Enter')
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
 
-  await expect(page.getByText('smoke-entry')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Smoke Entry' })).toHaveCount(0)
 })
 
 test('smoke: media manager lists root and nested assets', async ({ page }) => {
@@ -449,4 +462,12 @@ test('smoke: first publish is readable through public API', async ({ page }) => 
     slug: 'launch-post',
     data: { title: 'Launch Post' },
   })
+})
+
+test('publishing from row actions updates the selected entry only', async ({ page }) => {
+  await page.goto('/tenants/acme/collections/posts/entries')
+  await page.getByRole('button', { name: 'Actions for hello-world' }).press('Enter')
+  await page.getByRole('menuitem', { name: 'Publish', exact: true }).press('Enter')
+  await expect(page.getByRole('row').filter({ hasText: 'Hello World' })).toContainText('Published')
+  await expect(page.getByRole('row').filter({ hasText: 'Launch Post' })).toContainText('Scheduled')
 })

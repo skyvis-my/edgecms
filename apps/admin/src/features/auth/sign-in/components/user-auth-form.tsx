@@ -2,6 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { Loader2, LogIn } from 'lucide-react'
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -16,6 +17,8 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { resolveApiBasePath } from '@/lib/api-base-path'
+import { safeRedirectPath } from '@/lib/safe-redirect-path'
 import { refreshSessionAfterLogin, signIn } from '@/lib/auth-client'
 import { cn } from '@/lib/utils'
 
@@ -38,6 +41,27 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
   const [isEntraLoading, setIsEntraLoading] = useState(false)
   const [isGoogleLoading, setIsGoogleLoading] = useState(false)
   const navigate = useNavigate()
+  // Only render OAuth buttons the server actually configured (GET
+  // /api/auth/providers mirrors the credential-presence wiring); on lookup
+  // failure stay hidden rather than offer broken buttons. MAIN parity.
+  const { data: socialProviders } = useQuery({
+    queryKey: ['auth', 'social-providers'],
+    queryFn: async ({ signal }) => {
+      const response = await fetch(`${resolveApiBasePath()}/auth/providers`, {
+        credentials: 'include',
+        signal,
+      })
+      if (!response.ok) return [] as string[]
+      const body = (await response.json()) as { providers?: unknown }
+      return Array.isArray(body.providers)
+        ? body.providers.filter((p): p is string => typeof p === 'string')
+        : []
+    },
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+  const showMicrosoft = socialProviders?.includes('microsoft') ?? false
+  const showGoogle = socialProviders?.includes('google') ?? false
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -73,7 +97,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
 
     await refreshSessionAfterLogin()
     toast.success('Welcome back!')
-    const targetPath = redirectTo || '/'
+    const targetPath = safeRedirectPath(redirectTo)
     navigate({ to: targetPath, replace: true })
   }
 
@@ -90,7 +114,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     setIsEntraLoading(true)
     const result = await socialSignIn({
       provider: 'microsoft',
-      callbackURL: redirectTo || '/',
+      callbackURL: safeRedirectPath(redirectTo),
     })
     setIsEntraLoading(false)
 
@@ -112,7 +136,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     setIsGoogleLoading(true)
     const result = await socialSignIn({
       provider: 'google',
-      callbackURL: redirectTo || '/',
+      callbackURL: safeRedirectPath(redirectTo),
     })
     setIsGoogleLoading(false)
 
@@ -164,24 +188,28 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
           {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
           Sign in
         </Button>
-        <Button
-          type='button'
-          variant='outline'
-          disabled={isEntraLoading}
-          onClick={onSignInWithEntra}
-        >
-          {isEntraLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
-          Sign in with Microsoft
-        </Button>
-        <Button
-          type='button'
-          variant='outline'
-          disabled={isGoogleLoading}
-          onClick={onSignInWithGoogle}
-        >
-          {isGoogleLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
-          Sign in with Google
-        </Button>
+        {showMicrosoft && (
+          <Button
+            type='button'
+            variant='outline'
+            disabled={isEntraLoading}
+            onClick={onSignInWithEntra}
+          >
+            {isEntraLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
+            Sign in with Microsoft
+          </Button>
+        )}
+        {showGoogle && (
+          <Button
+            type='button'
+            variant='outline'
+            disabled={isGoogleLoading}
+            onClick={onSignInWithGoogle}
+          >
+            {isGoogleLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
+            Sign in with Google
+          </Button>
+        )}
       </form>
     </Form>
   )

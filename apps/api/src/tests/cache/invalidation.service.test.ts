@@ -171,7 +171,7 @@ describe('invalidation.service', () => {
       expect(tags).toContain('t:tenant-1:c:c1')
     })
 
-    it('extracts dual-indexed tenant collection tags (id and slug) for mutations', async () => {
+    it('extracts tenant collection tags (id + tenant-scoped slug, no unscoped slug) for mutations', async () => {
       mockCollectionsRepository.findById.mockResolvedValueOnce({ id: 'c1', slug: 'articles' })
       const tags = await extractCacheTagsFromCommand(
         db,
@@ -180,7 +180,8 @@ describe('invalidation.service', () => {
         'tenant-1'
       )
       expect(tags).toContain('collection:c1')
-      expect(tags).toContain('collection:articles')
+      // R14 P1-20: unscoped slug tag must never be emitted (cross-tenant).
+      expect(tags).not.toContain('collection:articles')
       expect(tags).toContain('t:tenant-1:c:c1')
       expect(tags).toContain('t:tenant-1:c:articles')
       expect(tags).toContain('entry:e1')

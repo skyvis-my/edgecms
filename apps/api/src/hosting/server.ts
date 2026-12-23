@@ -19,13 +19,26 @@ async function main() {
   const { ensureWorkerBootstrapped } = await import('@/runtime/bootstrap')
 
   await ensureWorkerBootstrapped(bindings.env)
+  const usageSink = createD1UsageRollupSink({
+    db: () => bindings.env.DB,
+  })
   const app = createApp({
     host: {
-      usageSink: createD1UsageRollupSink({
-        db: () => bindings.env.DB,
-      }),
+      usageSink,
     },
   })
+  // R42 PE-152: the Workers entrypoint flushes on cron; the hosting
+  // process has no cron, so flush periodically and on shutdown or the
+  // trailing rollup window strands in memory.
+  const flushTimer = setInterval(() => {
+    void usageSink.flush()
+  }, 60_000)
+  ;(flushTimer as { unref?: () => void }).unref?.()
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.once(signal, () => {
+      void usageSink.flush().finally(() => process.exit(0))
+    })
+  }
 
   const server = Bun.serve({
     port: config.port,

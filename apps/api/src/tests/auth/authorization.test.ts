@@ -113,7 +113,7 @@ describe('authorizeApiRequest', () => {
       allowed: false,
       status: 403,
       code: 'FORBIDDEN',
-      message: 'Insufficient role',
+      message: 'Admin access required',
     })
   })
 
@@ -290,7 +290,7 @@ describe('authorizeApiRequest', () => {
       allowed: false,
       status: 403,
       code: 'FORBIDDEN',
-      message: 'Insufficient role',
+      message: 'Tenant owner or admin access required',
     })
   })
 
@@ -372,15 +372,18 @@ describe('authorizeApiRequest', () => {
   it('exempts GraphQL endpoints from admin authorization checks', () => {
     const globalGet = authorizeApiRequest({ pathname: '/api/graphql', method: 'GET', principal: {} })
     const globalPost = authorizeApiRequest({ pathname: '/api/graphql', method: 'POST', principal: {} })
-    const tenantGet = authorizeApiRequest({ pathname: '/api/tenants/acme/graphql', method: 'GET', principal: {} })
-    const tenantPost = authorizeApiRequest({ pathname: '/api/tenants/acme/graphql', method: 'POST', principal: {} })
+    const tenantApiGet = authorizeApiRequest({ pathname: '/api/tenants/acme/api/graphql', method: 'GET', principal: {} })
     const tenantApiPost = authorizeApiRequest({ pathname: '/api/tenants/acme/api/graphql', method: 'POST', principal: {} })
+    // The raw canonical shape /api/tenants/:slug/graphql is rewritten to the
+    // /api/tenants/:slug/api/graphql form by tenant-path-normalizer before
+    // authorization runs, so authorization itself must not exempt it.
+    const tenantRawPost = authorizeApiRequest({ pathname: '/api/tenants/acme/graphql', method: 'POST', principal: {} })
 
     expect(globalGet).toEqual({ allowed: true })
     expect(globalPost).toEqual({ allowed: true })
-    expect(tenantGet).toEqual({ allowed: true })
-    expect(tenantPost).toEqual({ allowed: true })
+    expect(tenantApiGet).toEqual({ allowed: true })
     expect(tenantApiPost).toEqual({ allowed: true })
+    expect(tenantRawPost).toEqual(expect.objectContaining({ allowed: false, status: 401 }))
   })
 })
 

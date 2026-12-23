@@ -99,6 +99,57 @@ export function parseLcov(content: string): CoverageSummary {
 // conservative. Floors are reset from measured adjusted actuals.
 const FUNCTION_DEFINITION = /\bfunction\s*[A-Za-z_$][\w$]*\s*\(|=>/g
 
+/**
+ * High-risk files must have at least one executed line in coverage, not
+ * just a diluted denominator contribution. A security-critical module
+ * that no test imports would otherwise only move the percentage mean.
+ * R10 P2-49 (MAIN parity): ported from MAIN coverage-gate.
+ */
+export const HIGH_RISK_COVERAGE_FILES: Record<string, readonly string[]> = {
+  api: [
+    'src/auth/auth.ts',
+    'src/auth/api-security.plugin.ts',
+    'src/tenants/tenant.middleware.ts',
+    'src/tenants/tenant-context.ts',
+    'src/entries/publishing-effects.ts',
+    'src/webhooks/queue-consumer.ts',
+    'src/webhooks/outbox.repository.ts',
+    'src/ai/preview-receipt.service.ts',
+    'src/public/public.controller.ts',
+    'src/commands/engine.ts',
+  ],
+}
+
+export function parseLcovExecutedFiles(content: string): Set<string> {
+  const executed = new Set<string>()
+  let current = ''
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line.startsWith('SF:')) {
+      current = line.slice(3).trim().replace(/^\.\//, '')
+    } else if (line.startsWith('DA:') && current) {
+      const hits = Number(line.slice(3).split(',')[1] ?? '')
+      if (Number.isFinite(hits) && hits > 0) executed.add(current)
+    }
+  }
+  return executed
+}
+
+export function highRiskCoverageFailures(
+  label: string,
+  lcovFiles: ReadonlySet<string>,
+  executedFiles: ReadonlySet<string>
+): string[] {
+  const failures: string[] = []
+  for (const suffix of HIGH_RISK_COVERAGE_FILES[label] ?? []) {
+    const matching = [...lcovFiles].find((sf) => sf === suffix || sf.endsWith('/' + suffix))
+    if (!matching || !executedFiles.has(matching)) {
+      failures.push(`${label} high-risk file ${suffix} has no executed lines in coverage`)
+    }
+  }
+  return failures
+}
+
 export function parseLcovFiles(content: string): Set<string> {
   const files = new Set<string>()
   for (const rawLine of content.split(/\r?\n/)) {
@@ -331,6 +382,9 @@ export function runCoverageGate(args: string[]) {
     console.log(formatCoverageSummary(target.label, summary))
     warnMissingCounters(target.label, summary, options.minimums)
     failures.push(...assertMinimums(target.label, summary, options.minimums))
+    failures.push(
+      ...highRiskCoverageFailures(target.label, parseLcovFiles(lcov), parseLcovExecutedFiles(lcov))
+    )
   }
 
   if (failures.length > 0) {

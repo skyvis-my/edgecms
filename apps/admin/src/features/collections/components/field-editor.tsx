@@ -21,6 +21,7 @@ import {
 import {
   FIELD_TYPES as COLLECTION_FIELD_TYPES,
   type FieldType,
+  useCollections,
 } from '../api/collections-api'
 import type { CollectionFormValues } from './collection-form'
 
@@ -154,6 +155,9 @@ function FieldEditorRow({
   onRemove,
   setValue,
 }: FieldEditorRowProps) {
+  // R41 PE-89: relation targets are picked from the collection list
+  // (react-query dedupes this across rows) instead of a raw UUID input.
+  const { data: collections = [] } = useCollections()
   const fieldName = useWatch({
     control,
     name: `fields.${index}.name`,
@@ -313,7 +317,23 @@ function FieldEditorRow({
                       if (nextType === 'relation') {
                         setValue(
                           `fields.${index}.options`,
-                          { relationType: 'one-to-many', targetCollectionId: '' },
+                          {
+                            relationType: 'one-to-many',
+                            // Seed a REAL target when one exists: '' was
+                            // rejected at save with no recovery path.
+                            ...(collections[0] ? { targetCollectionId: collections[0].id } : {}),
+                          },
+                          { shouldDirty: true }
+                        )
+                        return
+                      }
+                      // R40 PE-9 (MAIN parity): seed a VALID select choice —
+                      // without choices the API rejects the field, making
+                      // select fields uncreatable in this editor.
+                      if (nextType === 'select') {
+                        setValue(
+                          `fields.${index}.options`,
+                          { choices: [{ value: 'option1', label: 'Option 1' }], multiple: false },
                           { shouldDirty: true }
                         )
                         return
@@ -400,18 +420,27 @@ function FieldEditorRow({
 
               <div className='space-y-2'>
                 <Label htmlFor={`fields.${index}.options.targetCollectionId`}>
-                  Target Collection ID
+                  Target Collection
                 </Label>
                 <Controller
                   control={control}
                   name={`fields.${index}.options.targetCollectionId`}
                   render={({ field }) => (
-                    <Input
-                      id={`fields.${index}.options.targetCollectionId`}
+                    <Select
                       value={(field.value as string | undefined) ?? ''}
-                      onChange={field.onChange}
-                      placeholder='e.g., products, categories'
-                    />
+                      onValueChange={field.onChange}
+                    >
+                      <SelectTrigger id={`fields.${index}.options.targetCollectionId`}>
+                        <SelectValue placeholder='Select target collection' />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {collections.map((c) => (
+                          <SelectItem key={c.id} value={c.id}>
+                            {c.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   )}
                 />
               </div>
@@ -467,6 +496,98 @@ function FieldEditorRow({
             </div>
           )}
 
+          {selectedType === 'select' && (
+            <div className='space-y-3 rounded-md border p-3'>
+              <div className='flex items-center justify-between'>
+                <div>
+                  <p className='text-sm font-medium'>Choices</p>
+                  <p className='text-xs text-muted-foreground'>
+                    One value/label pair per option rendered in the entry form.
+                  </p>
+                </div>
+                <Controller
+                  control={control}
+                  name={`fields.${index}.options.multiple`}
+                  render={({ field }) => (
+                    <label className='flex items-center gap-2 text-sm'>
+                      <Checkbox
+                        checked={field.value === true}
+                        onCheckedChange={(checked) => field.onChange(checked === true)}
+                      />
+                      Allow multiple
+                    </label>
+                  )}
+                />
+              </div>
+              <Controller
+                control={control}
+                name={`fields.${index}.options.choices`}
+                render={({ field }) => {
+                  const choices = (
+                    Array.isArray(field.value) ? field.value : [{ value: '', label: '' }]
+                  ) as Array<{ value?: string; label?: string }>
+                  const updateChoice = (
+                    choiceIndex: number,
+                    patch: Partial<{ value: string; label: string }>
+                  ) => {
+                    field.onChange(
+                      choices.map((choice, i) =>
+                        i === choiceIndex ? { ...choice, ...patch } : choice
+                      )
+                    )
+                  }
+                  return (
+                    <div className='space-y-2'>
+                      {choices.map((choice, choiceIndex) => (
+                        <div
+                          key={`choice-${choiceIndex}`}
+                          className='grid grid-cols-1 gap-2 md:grid-cols-[1fr_1fr_auto]'
+                        >
+                          <Input
+                            aria-label={`Choice ${choiceIndex + 1} value`}
+                            value={choice.value ?? ''}
+                            onChange={(event) =>
+                              updateChoice(choiceIndex, { value: event.target.value })
+                            }
+                            placeholder='value'
+                          />
+                          <Input
+                            aria-label={`Choice ${choiceIndex + 1} label`}
+                            value={choice.label ?? ''}
+                            onChange={(event) =>
+                              updateChoice(choiceIndex, { label: event.target.value })
+                            }
+                            placeholder='Label'
+                          />
+                          <Button
+                            type='button'
+                            size='icon'
+                            variant='ghost'
+                            aria-label={`Remove choice ${choiceIndex + 1}`}
+                            onClick={() =>
+                              field.onChange(choices.filter((_, i) => i !== choiceIndex))
+                            }
+                          >
+                            <Trash className='size-4' />
+                          </Button>
+                        </div>
+                      ))}
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='outline'
+                        onClick={() => field.onChange([...choices, { value: '', label: '' }])}
+                      >
+                        <Plus className='mr-2 size-4' />
+                        Add Choice
+                      </Button>
+                    </div>
+                  )
+                }}
+              />
+            </div>
+          )}
+
           {selectedType === 'array' && (
             <div className='space-y-3 rounded-md border p-3'>
               <div>
@@ -479,7 +600,7 @@ function FieldEditorRow({
 
               {arrayItemFields.map((itemField, itemIndex) => (
                 <div
-                  key={`array-item-field-${itemField.name ?? ''}-${itemField.type ?? ''}-${itemField.required ? 'required' : 'optional'}`}
+                  key={itemIndex}
                   className='grid grid-cols-1 gap-2 rounded-md border p-3 md:grid-cols-8'
                 >
                   <div className='space-y-1 md:col-span-3'>

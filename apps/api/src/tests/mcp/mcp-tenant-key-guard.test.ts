@@ -125,6 +125,6 @@ describe('deployment MCP key on the tenant MCP endpoint (AI-06)', () => {
     tenantRow.status = 'suspended'
     const { status, body } = await post('/api/tenants/acme/api/mcp', { 'x-edgecms-api-key': KEY })
     expect(status).toBe(403)
-    expect(body?.error?.code).toBe('TENANT_SUSPENDED')
+    expect(body?.error?.code).toBe('FORBIDDEN')
   })
 })

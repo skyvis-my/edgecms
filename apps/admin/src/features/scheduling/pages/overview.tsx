@@ -40,7 +40,7 @@ import {
   buildUnpublishNowCommand,
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
-import { type Entry, useEntries } from '@/features/entries/api/entries-api'
+import { entriesKeys, type Entry, useEntries } from '@/features/entries/api/entries-api'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { StatusBadge } from '../components/status-badge'
 
@@ -433,9 +433,17 @@ export function PublishingOverview() {
     const { buildCommand, logMessage, successMessage, failureMessage } =
       actionCommands[action.type]
     try {
-      await executeCommand.mutateAsync(buildCommand(action.entryId))
-      toast.success(successMessage)
-      queryClient.invalidateQueries({ queryKey: ['entries'] })
+      const result = await executeCommand.mutateAsync(buildCommand(action.entryId))
+      const syncFlag = (result.data as { schedulerSyncRequired?: boolean } | undefined)
+        ?.schedulerSyncRequired
+      if (syncFlag) {
+        toast.warning(
+          'Done, but schedule sync is unconfirmed — the old timer may still fire; retry shortly'
+        )
+      } else {
+        toast.success(successMessage)
+      }
+      queryClient.invalidateQueries({ queryKey: entriesKeys.all })
     } catch (error) {
       logger.error(logMessage, error)
       toast.error(failureMessage)

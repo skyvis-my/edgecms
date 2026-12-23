@@ -2,6 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import z from 'zod'
 import { UsersPage } from '@/features/users'
 import { roles } from '@/features/users/data/data'
+import { hasGlobalAdminAccess } from '@/lib/admin-role'
 
 const usersSearchSchema = z.object({
   page: z.number().optional().catch(1),
@@ -32,6 +33,16 @@ export const Route = createFileRoute('/_authenticated/admin/users/')({
 function AdminUsersPage() {
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
+  const { user } = Route.useRouteContext()
+  // Mirror GlobalAdminUsers (super-admin or global admin); API stays authoritative.
+  const canViewUsers = hasGlobalAdminAccess(user?.role)
 
-  return <UsersPage search={search} navigate={navigate} tenantSlug={undefined} />
+  return (
+    <UsersPage
+      search={search}
+      navigate={navigate}
+      tenantSlug={undefined}
+      canViewUsers={canViewUsers}
+    />
+  )
 }

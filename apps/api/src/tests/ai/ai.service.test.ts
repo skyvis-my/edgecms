@@ -128,7 +128,7 @@ describe('AI Service', () => {
               {
                 toolCallId: 'call-1',
                 toolName: 'createEntry',
-                args: {
+                input: {
                   collectionId: 'coll-1',
                   slug: 'ai-blog-post',
                   status: 'draft',
@@ -176,7 +176,7 @@ describe('AI Service', () => {
               {
                 toolCallId: 'call-1',
                 toolName: 'createEntry',
-                args: {
+                input: {
                   collectionId: 'coll-1',
                   slug: 'post-1',
                   data: { title: { en: 'Post 1' } },
@@ -195,7 +195,7 @@ describe('AI Service', () => {
               {
                 toolCallId: 'call-2',
                 toolName: 'createEntry',
-                args: {
+                input: {
                   collectionId: 'coll-1',
                   slug: 'post-2',
                   data: { title: { en: 'Post 2' } },
@@ -250,7 +250,7 @@ describe('AI Service', () => {
               {
                 toolCallId: 'call-1',
                 toolName: 'createEntry',
-                args: {
+                input: {
                   slug: 'test',
                   data: {},
                 },
@@ -291,7 +291,7 @@ describe('AI Service', () => {
               {
                 toolCallId: 'call-1',
                 toolName: 'unknownTool',
-                args: {},
+                input: {},
               },
             ],
             toolResults: [],
@@ -329,7 +329,7 @@ describe('AI Service', () => {
               {
                 toolCallId: 'call-1',
                 toolName: 'updateEntry',
-                args: {
+                input: {
                   id: 'entry-1',
                   data: { title: { en: 'Updated Title' } },
                 },
@@ -473,7 +473,7 @@ describe('AI Service', () => {
               {
                 toolCallId: 'call-1',
                 toolName: 'pluginUpdateEntry',
-                args: {
+                input: {
                   id: 'entry-1',
                   data: { title: { en: 'Updated' } },
                 },
@@ -595,7 +595,7 @@ describe('AI Service', () => {
               {
                 toolCallId: 'call-1',
                 toolName: 'createEntry',
-                args: { collectionId: 'coll-1', data: {} },
+                input: { collectionId: 'coll-1', data: {} },
               },
             ],
             toolResults: [],
@@ -618,6 +618,7 @@ describe('AI Service', () => {
 
       const result = await executeGeneratedCommands({
         prompt: 'create post',
+        dryRun: false,
         userId: 'u1',
         env: mockEnv,
         db: mockDb,

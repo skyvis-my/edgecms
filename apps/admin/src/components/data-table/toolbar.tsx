@@ -7,6 +7,7 @@ import { DataTableViewOptions } from './view-options'
 
 export type DataTableToolbarProps<TData> = {
   table: Table<TData>
+  compact?: boolean
   searchPlaceholder?: string
   searchKey?: string
   filters?: {
@@ -22,6 +23,7 @@ export type DataTableToolbarProps<TData> = {
 
 export function DataTableToolbar<TData>({
   table,
+  compact = false,
   searchPlaceholder = 'Filter...',
   searchKey,
   filters = [],
@@ -30,7 +32,10 @@ export function DataTableToolbar<TData>({
 
   return (
     <div className='flex items-center justify-between'>
-      <div className='flex flex-1 flex-col-reverse items-start gap-y-2 sm:flex-row sm:items-center sm:space-x-2'>
+      <div className={compact
+        ? 'flex min-w-0 flex-1 flex-wrap items-center gap-2 max-md:[&_input]:flex-1 max-md:[&_input]:h-11 max-md:[&_button]:h-11'
+        : 'flex flex-1 flex-col-reverse items-start gap-y-2 sm:flex-row sm:items-center sm:space-x-2'
+      }>
         {searchKey ? (
           <>
             <label htmlFor='data-table-search' className='sr-only'>

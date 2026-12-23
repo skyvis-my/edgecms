@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   appendListItem,
   filterListItems,
@@ -24,12 +24,18 @@ export type WebhookEventType =
   | 'entry.published'
   | 'entry.unpublished'
   | 'entry.scheduled'
+  | 'entry.schedule_cancelled'
   | 'relation.linked'
   | 'relation.unlinked'
   | 'collection.created'
   | 'collection.updated'
   | 'collection.deleted'
   | 'entry.bulk_updated'
+  | 'tenant.created'
+  | 'tenant.activated'
+  | 'tenant.suspended'
+  | 'tenant.deleted'
+  | 'tenant.limit_reached'
 
 export type WebhookStatus = 'enabled' | 'disabled'
 
@@ -378,5 +384,30 @@ export function useWebhookDeliveries(webhookId: string) {
     },
     enabled: !!webhookId,
     staleTime: 60 * 1000,
+  })
+}
+
+export type RedriveDeadDeliveriesResult = {
+  redriven: number
+  failed: number
+}
+
+/**
+ * Hook to redrive dead-lettered deliveries (oldest batch first). MAIN parity.
+ * Invalidates the delivery log so redriven work reappears as fresh attempts.
+ */
+export function useRedriveDeadDeliveries(webhookId?: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async () =>
+      edenPost<RedriveDeadDeliveriesResult>('/admin/webhooks/dead-letter/redrive', {
+        limit: 50,
+      }),
+    onSuccess: () => {
+      if (webhookId) {
+        queryClient.invalidateQueries({ queryKey: webhooksKeys.deliveries(webhookId) })
+      }
+      queryClient.invalidateQueries({ queryKey: webhooksKeys.all })
+    },
   })
 }

@@ -14,7 +14,7 @@ export function NumberField({
     <Input
       id={fieldId}
       type='number'
-      value={(currentValue as number) || ''}
+      value={currentValue == null ? '' : (currentValue as number)}
       onChange={(e) =>
         onChange(e.target.value ? Number(e.target.value) : null)
       }

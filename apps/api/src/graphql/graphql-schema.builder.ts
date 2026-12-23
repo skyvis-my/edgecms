@@ -20,9 +20,17 @@ import { collectionsRepository, type CollectionRow } from '@/collections/collect
 import type { Database } from '@/database/db'
 import { entries } from '@/database/schema'
 import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
+import {
+  PUBLIC_POPULATE_MAX_RELATION_ROWS,
+  PUBLIC_POPULATE_MAX_RELATION_STATEMENTS,
+  relationsResolver,
+  newPopulateBudget,
+  type PopulateBudget,
+} from '@/relations/relations.resolver'
 import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import { flattenLocaleFields } from '@/shared/locale'
+import { isLocaleCode } from '@/shared/schemas/locale'
 import { API_VERSION } from '@/version'
 
 export const GraphQLJSON: GraphQLScalarType = new GraphQLScalarType({
@@ -88,6 +96,11 @@ function mapFieldTypeToGraphQL(type: string) {
     case 'text':
     case 'richtext':
     case 'date':
+    case 'markdown':
+    case 'email':
+    case 'url':
+    case 'slug':
+    case 'color':
       return GraphQLString
     case 'number':
       return GraphQLFloat
@@ -163,11 +176,15 @@ export function isSessionBoundDb(db: unknown): boolean {
  * session-bound request without rebuilding — the session never enters the
  * cached object.
  */
-export type GraphQLExecutionContext = { db?: Database }
+export type GraphQLExecutionContext = { db?: Database; populateBudget?: PopulateBudget }
 
 function executionDb(context: unknown, fallback: Database): Database {
   const fromContext = (context as GraphQLExecutionContext | null | undefined)?.db
   return fromContext ?? fallback
+}
+
+function executionPopulateBudget(context: unknown): PopulateBudget | undefined {
+  return (context as GraphQLExecutionContext | null | undefined)?.populateBudget
 }
 
 export function noIntrospectionRule(context: ValidationContext): ASTVisitor {
@@ -225,8 +242,15 @@ function buildEntryFields(col: CollectionRow): QueryFieldMap {
   if (!Array.isArray(col.fields)) return entryFields
 
   for (const field of col.fields) {
-    const fieldKey = toGraphQLFieldName(field.name)
-    if (entryFields[fieldKey]) continue
+    // R40 PE-28 (MAIN parity): colliding sanitized keys used to silently
+    // DROP the later field. Suffix-dedupe instead (resolver still reads
+    // the original field.name); built-in keys keep theirs.
+    const preferredKey = toGraphQLFieldName(field.name)
+    let fieldKey = preferredKey
+    let fieldCounter = 2
+    while (entryFields[fieldKey]) {
+      fieldKey = `${preferredKey}_${fieldCounter++}`
+    }
 
     entryFields[fieldKey] = {
       type: mapFieldTypeToGraphQL(field.type),
@@ -251,14 +275,148 @@ function assignUniqueQueryField(
 }
 
 function resolveRequestLocale(requestedLocale: string | undefined, col: CollectionRow): string {
-  return requestedLocale || col.defaultLocale || 'en'
+  if (requestedLocale) {
+    if (!isLocaleCode(requestedLocale)) {
+      // REST parity (MAIN resolveGraphQLLocale): an invalid provided locale
+      // is a 400 there, so GraphQL must error instead of silently serving
+      // default-locale data echoed under the junk locale.
+      throw new GraphQLError(`Invalid locale parameter: ${requestedLocale}`)
+    }
+    return requestedLocale
+  }
+  return col.defaultLocale && isLocaleCode(col.defaultLocale) ? col.defaultLocale : 'en'
 }
 
-function localizeEntry(entry: EntryRow, col: CollectionRow, locale: string) {
+function clampPopulateDepth(depth: number | null | undefined): number {
+  if (depth == null || !Number.isFinite(depth)) return 1
+  return Math.min(Math.max(Math.floor(depth), 1), 3)
+}
+
+function parseGraphQLPopulate(populate: string | null | undefined): string[] {
+  const trimmed = (populate ?? '').trim()
+  if (!trimmed) return []
+  if (trimmed === '*') return []
+  return Array.from(
+    new Set(
+      trimmed
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    )
+  ).sort()
+}
+
+/**
+ * R41 PE-62: populate/depth parity with SAAS GraphQL + REST. Targets are
+ * restricted to publicly-visible rows (publishedOnly), matching the
+ * snapshot path's window predicate.
+ */
+async function applyGraphQLPopulate(
+  db: Database,
+  entriesList: EntryRow[],
+  populate: string | null | undefined,
+  depthArg: number | null | undefined,
+  tenantId: string,
+  budget?: PopulateBudget
+): Promise<EntryRow[]> {
+  const populateParam = (populate ?? '').trim()
+  if (!populateParam || entriesList.length === 0) return entriesList
+  const fieldNames = populateParam === '*' ? [] : parseGraphQLPopulate(populateParam)
+  // R42 PE-138: PUBLIC budget (250 statements / 25k rows), shared per
+  // execution via context when threaded; a local public budget bounds
+  // direct calls instead of the admin-sized default.
+  return relationsResolver.populateMany(
+    db,
+    entriesList,
+    fieldNames,
+    1,
+    clampPopulateDepth(depthArg),
+    new Set(),
+    tenantId,
+    true,
+    budget ??
+      newPopulateBudget(PUBLIC_POPULATE_MAX_RELATION_STATEMENTS, PUBLIC_POPULATE_MAX_RELATION_ROWS)
+  )
+}
+
+
+export type CollectionLocaleMeta = {
+  fields: CollectionRow['fields']
+  defaultLocale: string
+}
+
+/**
+ * R42 PE-172: populateMany embeds full target rows; their localizable
+ * fields still hold per-locale maps. Localize each embedded target with
+ * its own collection's fields/defaultLocale (SAAS dataloader PE-114
+ * parity) so nested relation fields don't serve a raw locale map — or
+ * the default-locale text — under every requested locale. Entry-like
+ * detection requires a real collection id from this schema plus the row
+ * shape populateMany embeds (id, collectionId, status, data), so plain
+ * JSON content values pass through untouched.
+ */
+export function localizePopulatedTargets(
+  data: Record<string, unknown>,
+  locale: string,
+  collectionById: Map<string, CollectionLocaleMeta>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(data)) {
+    out[key] = localizePopulatedValue(value, locale, collectionById)
+  }
+  return out
+}
+
+function localizePopulatedValue(
+  value: unknown,
+  locale: string,
+  collectionById: Map<string, CollectionLocaleMeta>
+): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => localizePopulatedValue(item, locale, collectionById))
+  }
+  if (!value || typeof value !== 'object') return value
+  const rec = value as Record<string, unknown>
+  const collectionId = rec.collectionId
+  const nestedData = rec.data
+  if (
+    typeof collectionId !== 'string' ||
+    typeof rec.id !== 'string' ||
+    typeof rec.status !== 'string' ||
+    !nestedData ||
+    typeof nestedData !== 'object' ||
+    Array.isArray(nestedData)
+  ) {
+    return value
+  }
+  const meta = collectionById.get(collectionId)
+  if (!meta) return value
+  return {
+    ...rec,
+    data: flattenLocaleFields(
+      localizePopulatedTargets(nestedData as Record<string, unknown>, locale, collectionById),
+      meta.fields,
+      locale,
+      meta.defaultLocale
+    ),
+  }
+}
+
+function localizeEntry(
+  entry: EntryRow,
+  col: CollectionRow,
+  locale: string,
+  collectionLocaleById: Map<string, CollectionLocaleMeta>
+) {
   return {
     ...entry,
     locale,
-    data: flattenLocaleFields(entry.data, col.fields, locale, col.defaultLocale),
+    data: flattenLocaleFields(
+      localizePopulatedTargets(entry.data, locale, collectionLocaleById),
+      col.fields,
+      locale,
+      col.defaultLocale
+    ),
   }
 }
 
@@ -271,8 +429,11 @@ function deriveCollectionFieldNames(baseName: string): { plural: string; singula
   return { plural, singular }
 }
 
-function createSingletonResolver(db: Database, tenantId: string, col: CollectionRow) {
-  return async (_: unknown, args: { locale?: string }, context?: unknown) => {
+function createSingletonResolver(db: Database, tenantId: string, col: CollectionRow, collectionLocaleById: Map<string, CollectionLocaleMeta>) {
+  return async (_: unknown, args: { locale?: string; populate?: string | null; depth?: number | null }, context?: unknown) => {
+    // Validate locale BEFORE the existence check (MAIN parity): an invalid
+    // locale must error identically whether or not an entry exists.
+    const locale = resolveRequestLocale(args.locale, col)
     // Ticket 41: publish-window visibility (MAIN parity) — a published row
     // past `unpublishAt` (or before `publishAt`) must not serve here even
     // though its status still says `published`.
@@ -288,14 +449,23 @@ function createSingletonResolver(db: Database, tenantId: string, col: Collection
     const entry = rows[0]
     if (!entry) return null
 
-    return localizeEntry(entry, col, resolveRequestLocale(args.locale, col))
+    const [populated] =
+      (await applyGraphQLPopulate(
+        executionDb(context, db),
+        [entry],
+        args.populate,
+        args.depth,
+        tenantId,
+        executionPopulateBudget(context)
+      )) ?? []
+    return localizeEntry(populated ?? entry, col, locale, collectionLocaleById)
   }
 }
 
-function createListResolver(db: Database, tenantId: string, col: CollectionRow) {
+function createListResolver(db: Database, tenantId: string, col: CollectionRow, collectionLocaleById: Map<string, CollectionLocaleMeta>) {
   return async (
     _: unknown,
-    args: { locale?: string; page?: number; perPage?: number; sort?: string },
+    args: { locale?: string; page?: number; perPage?: number; populate?: string | null; depth?: number | null },
     context?: unknown
   ) => {
     const locale = resolveRequestLocale(args.locale, col)
@@ -311,16 +481,25 @@ function createListResolver(db: Database, tenantId: string, col: CollectionRow) 
       }
     )
 
-    return visibleEntries.map((entry) => localizeEntry(entry, col, locale))
+    const populatedEntries = await applyGraphQLPopulate(
+      executionDb(context, db),
+      visibleEntries,
+      args.populate,
+      args.depth,
+      tenantId,
+      executionPopulateBudget(context)
+    )
+    return populatedEntries.map((entry) => localizeEntry(entry, col, locale, collectionLocaleById))
   }
 }
 
-function createSingleEntryResolver(db: Database, tenantId: string, col: CollectionRow) {
+function createSingleEntryResolver(db: Database, tenantId: string, col: CollectionRow, collectionLocaleById: Map<string, CollectionLocaleMeta>) {
   return async (
     _: unknown,
-    args: { id?: string; slug?: string; locale?: string },
+    args: { id?: string; slug?: string; locale?: string; populate?: string | null; depth?: number | null },
     context?: unknown
   ) => {
+    const locale = resolveRequestLocale(args.locale, col)
     const execDb = executionDb(context, db)
     let entry: Awaited<ReturnType<typeof entriesRepository.findById>> = undefined
     const identityCondition = args.id
@@ -345,7 +524,16 @@ function createSingleEntryResolver(db: Database, tenantId: string, col: Collecti
 
     if (!entry) return null
 
-    return localizeEntry(entry, col, resolveRequestLocale(args.locale, col))
+    const [populated] =
+      (await applyGraphQLPopulate(
+        execDb,
+        [entry],
+        args.populate,
+        args.depth,
+        tenantId,
+        executionPopulateBudget(context)
+      )) ?? []
+    return localizeEntry(populated ?? entry, col, locale, collectionLocaleById)
   }
 }
 
@@ -353,12 +541,27 @@ function registerCollectionQueries(
   queryFields: QueryFieldMap,
   db: Database,
   tenantId: string,
-  col: CollectionRow
+  col: CollectionRow,
+  usedTypeNames: Set<string>,
+  collectionLocaleById: Map<string, CollectionLocaleMeta>
 ): void {
   const entryFields = buildEntryFields(col)
 
+  // R40 PE-7 (MAIN parity): GraphQL type names must be unique per schema —
+  // two slugs sanitizing to the same name, or one colliding with the
+  // reserved Query/CollectionMeta types, made graphql-js throw and took
+  // down ALL GraphQL for the tenant. First collection keeps the base name;
+  // later collisions get numeric suffixes.
+  const baseTypeName = toGraphQLTypeName(col.slug)
+  let typeName = baseTypeName
+  let typeCounter = 2
+  while (usedTypeNames.has(typeName)) {
+    typeName = `${baseTypeName}_${typeCounter++}`
+  }
+  usedTypeNames.add(typeName)
+
   const EntryType = new GraphQLObjectType({
-    name: toGraphQLTypeName(col.slug),
+    name: typeName,
     fields: () => entryFields,
   })
 
@@ -367,8 +570,11 @@ function registerCollectionQueries(
       type: EntryType,
       args: {
         locale: { type: GraphQLString },
+        // R41 PE-62: populate/depth parity with SAAS GraphQL + REST.
+        populate: { type: GraphQLString },
+        depth: { type: GraphQLInt },
       },
-      resolve: createSingletonResolver(db, tenantId, col),
+      resolve: createSingletonResolver(db, tenantId, col, collectionLocaleById),
     })
     return
   }
@@ -381,9 +587,13 @@ function registerCollectionQueries(
       locale: { type: GraphQLString },
       page: { type: GraphQLInt },
       perPage: { type: GraphQLInt },
-      sort: { type: GraphQLString },
+      // R41 PE-62: populate/depth parity with SAAS GraphQL + REST.
+      populate: { type: GraphQLString },
+      depth: { type: GraphQLInt },
+      // R35 P2-26: no sort argument (MAIN parity) — the resolver never
+      // honored it; advertising it silently discarded client ordering.
     },
-    resolve: createListResolver(db, tenantId, col),
+    resolve: createListResolver(db, tenantId, col, collectionLocaleById),
   })
 
   assignUniqueQueryField(queryFields, singular, {
@@ -392,8 +602,11 @@ function registerCollectionQueries(
       id: { type: GraphQLString },
       slug: { type: GraphQLString },
       locale: { type: GraphQLString },
+      // R41 PE-62: populate/depth parity with SAAS GraphQL + REST.
+      populate: { type: GraphQLString },
+      depth: { type: GraphQLInt },
     },
-    resolve: createSingleEntryResolver(db, tenantId, col),
+    resolve: createSingleEntryResolver(db, tenantId, col, collectionLocaleById),
   })
 }
 
@@ -413,8 +626,18 @@ function buildQueryFields(
     },
   }
 
+  const usedTypeNames = new Set(['Query', 'CollectionMeta'])
+  // R42 PE-172: per-collection locale metadata for localizing populated
+  // relation targets (each target flattens with its OWN collection's
+  // fields/defaultLocale, not the root collection's).
+  const collectionLocaleById = new Map(
+    collections.map((c) => [
+      c.id,
+      { fields: c.fields, defaultLocale: c.defaultLocale || 'en' },
+    ])
+  )
   for (const col of collections) {
-    registerCollectionQueries(queryFields, db, tenantId, col)
+    registerCollectionQueries(queryFields, db, tenantId, col, usedTypeNames, collectionLocaleById)
   }
 
   return queryFields

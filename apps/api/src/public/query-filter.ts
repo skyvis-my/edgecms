@@ -163,6 +163,7 @@ export function parsePublicFilters(
   const errors: string[] = []
   const sort = parseSortParam(query, errors)
   const filters: ParsedFilter[] = []
+  let filterBinds = 0
 
   for (const [key, rawValue] of Object.entries(query)) {
     if (!rawValue) continue
@@ -178,7 +179,25 @@ export function parsePublicFilters(
     const field = match[1]!
     const operatorStr = match[2] ?? 'eq'
     const filter = parseFilterEntry(field, operatorStr, rawValue, errors, valueMaxLen)
-    if (filter) filters.push(filter)
+    if (filter) {
+      // R30 P2 (A5): bound total filter binds across all conditions.
+      // R33 P2 (#17): TRUE bind accounting (contains=3, in=n+1, scalar=2) —
+      // the old estimator undercounted and let legal queries blow the
+      // 100-bind D1 ceiling into 500s.
+      filterBinds +=
+        filter.operator === 'in' || filter.operator === 'not_in'
+          ? (Array.isArray(filter.value) ? filter.value.length : 0) + 1
+          : filter.operator === 'contains'
+            ? 3
+            : filter.operator === 'exists'
+              ? 0
+              : 2
+      if (filterBinds > 60) {
+        errors.push(`Too many filter values. Max: 60 bound values`)
+      } else {
+        filters.push(filter)
+      }
+    }
   }
 
   return { filters, sort, errors }
@@ -391,7 +410,7 @@ function applyOperator(
       // Literal substring semantics: `%`/`_`/`\` in the needle are escaped so
       // they cannot act as wildcards (the assets search path already does this
       // via likeLiteral + ESCAPE).
-      const escaped = needle.replace(/[\%_]/g, (char) => `\${char}`)
+      const escaped = needle.replace(/[%_\\]/g, (char) => `\${char}`)
       return sql`${column} LIKE ${'%' + escaped + '%'} ESCAPE ${'\\'}`
     }
     case 'in': {

@@ -351,5 +351,41 @@ describe('graphql-schema.builder', () => {
         })
       )
     })
+    // R40 PE-7/PE-28 (MAIN parity): duplicate sanitized type names (a1 vs
+    // a-1) and reserved-name slugs (query/collection-meta) must suffix, not
+    // throw at schema build; colliding field keys suffix instead of dropping.
+    it('suffixes colliding type names and reserved names instead of failing schema build', async () => {
+      const col = (slug: string, fields: Array<Record<string, unknown>> = []) => ({
+        id: `id-${slug}`,
+        slug,
+        name: slug,
+        singleton: false,
+        fields,
+        supportedLocales: ['en'],
+        defaultLocale: 'en',
+      })
+      mockCollectionsRepo.findAll.mockResolvedValue([
+        col('a1'),
+        col('a-1'),
+        col('query'),
+        col('collection-meta'),
+        col('posts', [
+          { name: 'author-name', type: 'text' },
+          { name: 'authorName', type: 'text' },
+        ]),
+      ])
+
+      const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
+      const typeNames = Object.keys(schema.getTypeMap())
+      expect(typeNames).toContain('A1')
+      expect(typeNames).toContain('A1_2')
+      expect(typeNames).toContain('Query_2')
+      expect(typeNames).toContain('CollectionMeta_2')
+
+      const postsType = schema.getType('Posts') as { getFields: () => Record<string, unknown> }
+      expect(Object.keys(postsType.getFields())).toContain('authorName')
+      expect(Object.keys(postsType.getFields())).toContain('authorName_2')
+    })
+
   })
 })

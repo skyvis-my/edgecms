@@ -1,10 +1,11 @@
-import { createDb } from '@/database/db'
+import { createDb, type Database } from '@/database/db'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { usersRepository } from '@/users/users.repository'
 import { createAuthForEnv } from './auth'
 import { isMfaVerifiedSession } from './mfa'
 import { getSessionForRequest } from './session-cache'
+import { hasSuperAdminRole } from './super-admin'
 
 export type ActorRole = 'viewer' | 'editor' | 'admin'
 export type TenantActorRole = 'viewer' | 'member' | 'editor' | 'admin' | 'owner'
@@ -41,9 +42,29 @@ export function canMutateTenantRole(role: TenantActorRole | undefined): boolean 
   return role === 'owner' || role === 'admin' || role === 'editor'
 }
 
-function asActorRole(role: unknown): ActorRole | undefined {
+export function asActorRole(role: unknown): ActorRole | undefined {
   if (role === 'viewer' || role === 'editor' || role === 'admin') return role
   return undefined
+}
+
+/**
+ * R16 P1 (MAIN parity): claimed global roles above viewer ride the cookie
+ * cache (<=60s) or bearer token (<=600s); re-verify privileged claims
+ * against fresh D1, fail closed on failed/missing reads.
+ */
+export function isPrivilegedRoleClaim(role: unknown): boolean {
+  return role === 'editor' || role === 'admin' || hasSuperAdminRole(role)
+}
+
+export async function resolveFreshGlobalRole(
+  db: Database,
+  userId: string
+): Promise<string | undefined> {
+  try {
+    return (await usersRepository.findRoleById(db, userId)) ?? undefined
+  } catch {
+    return undefined
+  }
 }
 
 async function resolveFallbackRole(
@@ -125,12 +146,38 @@ export async function resolveActorFromSession(request: Request): Promise<{
   }
 }
 
+export interface TenantMembershipForActor {
+  /** Builtin tenant role, when the membership role names one. */
+  tenantRole?: TenantActorRole
+  /**
+   * Raw membership role name — a builtin name, or a tenant custom-role
+   * name (PUBLIC stores custom assignments as the role name itself).
+   * RBAC permission lookups key on this string.
+   */
+  permissionRoleName: string
+}
+
+/**
+ * R9 P1-07 (SAAS parity): custom-role members were unreachable — the
+ * builtin-only filter dropped their role to undefined, so token mint
+ * 403'd and the session permission recheck never saw a custom name.
+ */
+export async function resolveTenantMembershipForActor(
+  d1: D1Database,
+  actorId: string,
+  tenantSlug: string
+): Promise<TenantMembershipForActor | undefined> {
+  const db = createDb(d1)
+  const role = await tenantsRepository.findMembershipRole(db, actorId, tenantSlug)
+  if (role === undefined) return undefined
+  return { tenantRole: asTenantActorRole(role), permissionRoleName: role }
+}
+
 export async function resolveTenantRoleForActor(
   d1: D1Database,
   actorId: string,
   tenantSlug: string
 ): Promise<TenantActorRole | undefined> {
-  const db = createDb(d1)
-  const role = await tenantsRepository.findMembershipRole(db, actorId, tenantSlug)
-  return asTenantActorRole(role)
+  const membership = await resolveTenantMembershipForActor(d1, actorId, tenantSlug)
+  return membership?.tenantRole
 }

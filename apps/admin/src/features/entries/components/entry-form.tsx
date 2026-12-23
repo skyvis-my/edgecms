@@ -27,7 +27,6 @@ import {
   buildEntryFormDefaults,
   getDraftConflictWarning,
   previewLayoutClass,
-  resolveEntryLabel,
 } from './entry-form-utils'
 import { useEntryDraftAutosave } from './use-entry-draft-autosave'
 import { useEntryDraftPreview, type DraftPreviewPayload } from './use-entry-draft-preview'
@@ -40,7 +39,7 @@ type EntryFormProps = {
   collection: CollectionDefinition
   entry?: Entry
   mode: 'create' | 'edit'
-  onSaved?: (slug: string) => void
+  onSaved?: (entryId: string) => void
 }
 
 /**
@@ -116,6 +115,16 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     entryId: entry?.id,
     entryVersion: entry?.version,
     isDirty,
+    onAdopt: () => {
+      // R9 P1-20: reset to the fresh server values on clean adoption.
+      if (entry) {
+        form.reset({
+          slug: entry.slug,
+          status: entry.status,
+          data: (entry.data as Record<string, unknown>) ?? {},
+        })
+      }
+    },
   })
 
   const editableEntry = mode === 'edit' ? entry : undefined
@@ -164,6 +173,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   } = useEntrySave({
     mode,
     collectionId: collection.id,
+    fields: collection.fields,
     entry,
     currentVersionRef,
     setHasConflict,
@@ -176,9 +186,11 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const { isAutosaving, lastAutosavedAt } = useEntryDraftAutosave({
     enabled: Boolean(editableEntry),
     entryId: entry?.id,
+    entryStatus: entry?.status,
     isDirty,
     isSubmitting,
     hasConflict,
+    setHasConflict,
     currentVersionRef,
     updateMutation,
     getValues,
@@ -199,6 +211,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     handleCancelSchedule,
   } = useEntryScheduling({
     entry,
+    currentVersionRef,
     saveIfDirty,
     publishMutation,
     unpublishMutation,
@@ -208,7 +221,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   })
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className='space-y-6' data-mode={mode}>
+    <form onSubmit={handleSubmit(onSubmit)} className='min-w-0 space-y-4' data-focused={preview.showLivePreview ? undefined : ''} data-mode={mode}>
       {mode === 'create' && (
         <SlugSeedEffect
           mode={mode}
@@ -220,7 +233,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       )}
       <EntryFormToolbar
         editableEntry={editableEntry}
-        slugLabel={resolveEntryLabel(watchedSlug, entry?.slug)}
+        isDirty={isDirty}
         isSubmitting={isSubmitting}
         hasConflict={hasConflict}
         isAutosaving={isAutosaving}
@@ -259,7 +272,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       <AutosaveConflictNote warning={autosaveConflictWarning} />
 
       <div className={previewLayoutClass(preview.showLivePreview)}>
-        <div className='space-y-4'>
+        <div className='min-w-0 space-y-4'>
           <EntryVersionTabs
             editableEntry={editableEntry}
             content={
@@ -268,6 +281,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
                 fields={collectionFields}
                 control={control}
                 dataErrors={errors.data}
+                slugError={errors.slug?.message}
                 isSubmitting={isSubmitting}
                 entryId={entry?.id}
                 hasLocalizableFields={hasLocalizableFields}

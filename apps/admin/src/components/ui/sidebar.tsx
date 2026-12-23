@@ -30,6 +30,7 @@ const SIDEBAR_WIDTH_ICON = '3rem'
 const SIDEBAR_KEYBOARD_SHORTCUT = 'b'
 
 type SidebarContextProps = {
+  focused: boolean
   state: 'expanded' | 'collapsed'
   open: boolean
   setOpen: (open: boolean) => void
@@ -52,6 +53,7 @@ function useSidebar() {
 
 function SidebarProvider({
   defaultOpen = true,
+  focused = false,
   open: openProp,
   onOpenChange: setOpenProp,
   className,
@@ -60,6 +62,7 @@ function SidebarProvider({
   ...props
 }: React.ComponentProps<'div'> & {
   defaultOpen?: boolean
+  focused?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
 }) {
@@ -67,10 +70,16 @@ function SidebarProvider({
   const [openMobile, setOpenMobile] = React.useState(false)
 
   const [_open, _setOpen] = React.useState(defaultOpen)
-  const open = openProp ?? _open
+  // Editor navigation is temporary. Leave the workspace state and cookie intact.
+  const [focusOpen, setFocusOpen] = React.useState(false)
+  React.useEffect(() => {
+    if (!focused) setFocusOpen(false)
+  }, [focused])
+  const open = focused ? focusOpen : openProp ?? _open
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
       const openState = typeof value === 'function' ? value(open) : value
+      if (focused) return setFocusOpen(openState)
       if (setOpenProp) {
         setOpenProp(openState)
       } else {
@@ -79,7 +88,7 @@ function SidebarProvider({
 
       document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
     },
-    [setOpenProp, open]
+    [setOpenProp, open, focused]
   )
 
   const toggleSidebar = React.useCallback(() => {
@@ -106,6 +115,7 @@ function SidebarProvider({
   const contextValue = React.useMemo<SidebarContextProps>(
     () => ({
       state,
+      focused,
       open,
       setOpen,
       isMobile,
@@ -113,7 +123,7 @@ function SidebarProvider({
       setOpenMobile,
       toggleSidebar,
     }),
-    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
+    [state, focused, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
   )
 
   return (
@@ -153,7 +163,11 @@ function Sidebar({
   variant?: 'sidebar' | 'floating' | 'inset'
   collapsible?: 'offcanvas' | 'icon' | 'none'
 }) {
-  const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const { isMobile, state, openMobile, setOpenMobile, focused } = useSidebar()
+  if (focused) {
+    collapsible = 'offcanvas'
+    variant = 'sidebar'
+  }
 
   if (collapsible === 'none') {
     return (
@@ -198,6 +212,7 @@ function Sidebar({
   return (
     <div
       className='group peer hidden text-sidebar-foreground md:block'
+      inert={state === 'collapsed' && collapsible === 'offcanvas'}
       data-state={state}
       data-collapsible={state === 'collapsed' ? collapsible : ''}
       data-variant={variant}

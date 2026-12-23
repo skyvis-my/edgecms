@@ -24,7 +24,8 @@ import {
 } from '@/lib/tenant-route'
 import { cn } from '@/lib/utils'
 import { luxuryMotion } from '@/lib/luxury-motion'
-import { getCurrentTenantSlug, setCurrentTenantSlug, useTenants } from '../api'
+import { hasSuperAdminRole } from '@/lib/admin-role'
+import { getCurrentTenantSlug, setCurrentTenantSlug, useMyTenants, useTenants } from '../api'
 import {
   extractTenantSlugFromHistoryPath,
   getTenantHistoryStorageKey,
@@ -35,11 +36,19 @@ import {
   type TenantHistoryItem,
 } from './tenant-history'
 
-export function TenantSwitcher() {
+export function TenantSwitcher({ user }: { user?: { id?: unknown; role?: unknown } }) {
   const { isMobile } = useSidebar()
   const location = useLocation()
   const navigate = useNavigate()
-  const { data: tenants = [] } = useTenants()
+  // MAIN parity: /admin/tenants is super-admin-only; non-super-admins load
+  // their memberships from /me/tenants instead of a guaranteed-403 fleet list.
+  const canManageTenants = hasSuperAdminRole(user?.role)
+  const { data: allTenants } = useTenants(canManageTenants)
+  const { data: assignedTenants } = useMyTenants(canManageTenants ? null : user?.id)
+  const tenants =
+    (canManageTenants
+      ? allTenants
+      : assignedTenants?.filter((w) => !('status' in w) || w.status === 'active')) ?? []
   const [history, setHistory] = useState<TenantHistoryItem[]>([])
 
   const activeSlugFromUrl =

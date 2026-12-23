@@ -102,7 +102,18 @@ describe('useExecuteCommand', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
-    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/commands', mockEnvelope)
+    // R33 P2 (#12): stable idempotency key minted before dispatch.
+    // R35 P1-1: envelope key is also sent as the header option so the
+    // server records the same slot offline replay will present.
+    expect(mockedEdenPost).toHaveBeenCalledWith(
+      '/admin/commands',
+      expect.objectContaining({ ...mockEnvelope, idempotencyKey: expect.any(String) }),
+      expect.objectContaining({ idempotencyKey: expect.any(String) })
+    )
+    const dispatchedArgs = (mockedEdenPost.mock.calls[0] ?? []) as unknown[]
+    expect(
+      (dispatchedArgs[2] as { idempotencyKey?: string }).idempotencyKey
+    ).toBe((dispatchedArgs[1] as { idempotencyKey?: string }).idempotencyKey)
     expect(result.current.data).toEqual(mockResult)
   })
 
@@ -157,7 +168,13 @@ describe('useExecuteCommand', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
-    expect(mockedQueueCommand).toHaveBeenCalledWith(mockEnvelope, '__global__')
+    // R35 P2-11: (envelope, scopeAtStart, ownerAtStart) — owner is
+    // undefined without a cached session in tests.
+    expect(mockedQueueCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ ...mockEnvelope, idempotencyKey: expect.any(String) }),
+      '__global__',
+      undefined
+    )
     expect(mockedTriggerSync).not.toHaveBeenCalled()
     expect(response.status).toBe('queued')
     expect(toast.success).toHaveBeenCalledWith('Command queued for offline sync')

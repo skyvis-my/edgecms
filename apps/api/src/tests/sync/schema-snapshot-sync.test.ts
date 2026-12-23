@@ -9,6 +9,9 @@ const insertChangeLogEntry = mock()
 mock.module('../../collections/schema-snapshots.repository', () => ({
   schemaSnapshotsRepository: {
     findLatestSnapshot,
+    // R42 PE-180: id-only probe derives from the same mock.
+    findLatestSnapshotId: async (...args: unknown[]) =>
+      ((await (findLatestSnapshot as (...a: unknown[]) => Promise<{ id: string } | undefined>)(...args))?.id),
   },
 }))
 
@@ -42,7 +45,7 @@ describe('schema snapshot sync', () => {
       createdAt: new Date().toISOString(),
     }
 
-    findLatestSnapshot.mockResolvedValueOnce(snapshot)
+    findLatestSnapshot.mockResolvedValue(snapshot) // R42 PE-180: id probe + cold fetch both read it
     findExistingChangeLogEntry.mockResolvedValueOnce(undefined)
 
     findChangesAfterCursor.mockResolvedValueOnce([

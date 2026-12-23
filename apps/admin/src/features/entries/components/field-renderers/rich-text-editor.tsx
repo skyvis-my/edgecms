@@ -33,6 +33,7 @@ export type JSONContent = {
 }
 
 type RichTextEditorProps = {
+  borderless?: boolean
   value: string | JSONContent | Record<string, unknown> | null | undefined
   onChange: (value: string | JSONContent, json?: JSONContent) => void
   disabled?: boolean
@@ -94,6 +95,7 @@ function ToolbarButton({
 }
 
 export function RichTextEditor({
+  borderless = false,
   value,
   onChange,
   disabled = false,
@@ -145,8 +147,9 @@ export function RichTextEditor({
     editorProps: {
       attributes: {
         id: id || '',
-        class:
-          'prose dark:prose-invert prose-sm max-w-none px-3 py-2 min-h-[120px] outline-none focus:outline-none',
+        class: borderless
+          ? 'prose dark:prose-invert max-w-none py-2 min-h-[160px] text-lg leading-7 outline-none focus-visible:ring-0 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring/50'
+          : 'prose dark:prose-invert prose-sm max-w-none px-3 py-2 min-h-[120px] outline-none focus:outline-none',
         ...(ariaProps['aria-invalid'] != null
           ? { 'aria-invalid': String(ariaProps['aria-invalid']) }
           : {}),
@@ -196,15 +199,15 @@ export function RichTextEditor({
   return (
     <div
       className={cn(
-        'rounded-md border border-input bg-transparent shadow-xs transition-[color,box-shadow]',
-        'focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50',
+        !borderless && 'rounded-md border border-input bg-transparent shadow-xs transition-[color,box-shadow]',
+        !borderless && 'focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50',
         disabled && 'cursor-not-allowed opacity-50',
         ariaProps['aria-invalid'] && 'border-destructive ring-destructive/20',
         'dark:bg-input/30',
       )}
     >
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-0.5 border-b border-input px-2 py-1">
+      <div className={cn('flex flex-wrap items-center gap-0.5 py-1', !borderless && 'border-b border-input px-2')}>
         <ToolbarButton
           onClick={() => editor.chain().focus().toggleBold().run()}
           isActive={editor.isActive('bold')}

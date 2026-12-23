@@ -1,4 +1,6 @@
 import { Calendar, Eye } from 'lucide-react'
+import { ENTRY_STATUS_LABELS } from './entry-form-utils'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import type { Entry, EntryStatus } from '../api/entries-api'
 
@@ -16,7 +18,7 @@ function AutosaveIndicator({
   if (isAutosaving) {
     return (
       <span data-testid='autosave-status' className='text-xs text-muted-foreground animate-pulse'>
-        Autosaving draft...
+        Saving…
       </span>
     )
   }
@@ -25,7 +27,7 @@ function AutosaveIndicator({
 
   return (
     <span data-testid='autosave-status' className='text-xs text-muted-foreground'>
-      Draft autosaved {formatAutosaveTime(lastAutosavedAt)}
+      Saved {formatAutosaveTime(lastAutosavedAt)}
     </span>
   )
 }
@@ -40,14 +42,15 @@ function LivePreviewToggle({
   return (
     <Button
       type='button'
-      variant={showLivePreview ? 'secondary' : 'outline'}
+      variant={showLivePreview ? 'secondary' : 'ghost'}
       size='sm'
-      className='h-8 px-2.5 text-xs'
+      className='h-9 gap-1.5 px-2 text-sm'
       onClick={onToggle}
+      aria-pressed={showLivePreview}
       data-testid='live-preview-toggle'
     >
-      <Eye className='mr-1.5 size-3.5' />
-      {showLivePreview ? 'Hide Preview' : 'Live Preview'}
+      <Eye aria-hidden className='size-4' />
+      <span className='max-md:sr-only'>{showLivePreview ? 'Hide Preview' : 'Preview'}</span>
     </Button>
   )
 }
@@ -60,7 +63,7 @@ function SaveAction({
   conflictLocked: boolean
 }) {
   return (
-    <Button type='submit' disabled={isSubmitting || conflictLocked} size='sm' className='h-8 px-3'>
+    <Button type='submit' disabled={isSubmitting || conflictLocked} size='sm' className='h-9 min-w-16 px-3 sm:min-w-20'>
       {isSubmitting ? 'Saving...' : 'Save'}
     </Button>
   )
@@ -85,7 +88,7 @@ function PublishAction({
         type='button'
         variant='outline'
         size='sm'
-        className='h-8 px-3'
+        className='h-9 px-3'
         disabled={isUnpublishPending}
         onClick={onUnpublish}
       >
@@ -99,7 +102,7 @@ function PublishAction({
       type='button'
       variant='secondary'
       size='sm'
-      className='h-8 px-3'
+      className='h-9 px-3'
       disabled={isPublishPending}
       onClick={onPublish}
     >
@@ -118,7 +121,7 @@ function CreateActions({
   onToggleLivePreview: () => void
 }) {
   return (
-    <div className='ml-auto flex items-center gap-2'>
+    <div className='ms-auto flex flex-wrap items-center gap-1 md:gap-2 max-md:[&>button]:h-11 max-md:[&>button]:px-2 max-md:[&>button:has(svg)]:w-11 max-md:[&>button:has(svg)]:px-0 max-md:w-full max-md:justify-end'>
       <LivePreviewToggle showLivePreview={showLivePreview} onToggle={onToggleLivePreview} />
       <SaveAction isSubmitting={isSubmitting} conflictLocked={false} />
     </div>
@@ -149,17 +152,17 @@ function EditActions({
   onUnpublish: () => void
 }) {
   return (
-    <div className='ml-auto flex items-center gap-2'>
+    <div className='ms-auto flex flex-wrap items-center gap-1 md:gap-2 max-md:[&>button]:h-11 max-md:[&>button]:px-2 max-md:[&>button:has(svg)]:w-11 max-md:[&>button:has(svg)]:px-0 max-md:w-full max-md:[&>button:nth-child(2)]:me-auto'>
       <LivePreviewToggle showLivePreview={showLivePreview} onToggle={onToggleLivePreview} />
       <Button
         type='button'
-        variant='outline'
+        variant='ghost'
         size='sm'
-        className='h-8 px-2.5 text-xs'
+        className='h-9 gap-1.5 px-2 text-sm'
         onClick={onToggleSchedule}
       >
-        <Calendar className='mr-1.5 size-3.5' />
-        Schedule
+        <Calendar aria-hidden className='size-4' />
+        <span className='max-md:sr-only'>Schedule</span>
       </Button>
       <PublishAction
         status={entry.status}
@@ -175,7 +178,7 @@ function EditActions({
 
 export function EntryFormToolbar({
   editableEntry,
-  slugLabel,
+  isDirty,
   isSubmitting,
   hasConflict,
   isAutosaving,
@@ -189,7 +192,7 @@ export function EntryFormToolbar({
   onUnpublish,
 }: {
   editableEntry?: Entry
-  slugLabel: string
+  isDirty: boolean
   isSubmitting: boolean
   hasConflict: boolean
   isAutosaving: boolean
@@ -203,14 +206,17 @@ export function EntryFormToolbar({
   onUnpublish: () => void
 }) {
   return (
-    <div className='flex items-center gap-3'>
-      <p className='text-sm font-medium'>{slugLabel}</p>
-      {editableEntry && (
-        <p className='text-xs text-muted-foreground'>v{editableEntry.version}</p>
-      )}
-
-      {/* Auto-save indicator (C-06) */}
-      <AutosaveIndicator isAutosaving={isAutosaving} lastAutosavedAt={lastAutosavedAt} />
+    <div className='sticky -top-12 z-20 -mx-4 px-4 flex flex-wrap items-center gap-x-2 bg-background pb-2 md:top-0 md:[&_button]:h-9'>
+      <div className='flex min-h-14 min-w-[min(100%,17rem)] flex-1 flex-wrap items-center justify-end gap-x-2 ps-40 md:justify-start'>
+        <Badge variant='secondary' data-testid='entry-status'>
+          {ENTRY_STATUS_LABELS[editableEntry?.status ?? 'draft']}
+        </Badge>
+        <div role='status' className='min-w-0 text-end text-xs wrap-anywhere'>
+          {isDirty && !isAutosaving && !isSubmitting
+            ? <span className='text-xs text-muted-foreground'>Unsaved</span>
+            : <AutosaveIndicator isAutosaving={isAutosaving} lastAutosavedAt={lastAutosavedAt} />}
+        </div>
+      </div>
 
       {/* Publishing & Scheduling controls for edit mode (C-07) */}
       {editableEntry ? (

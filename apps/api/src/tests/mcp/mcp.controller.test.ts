@@ -30,12 +30,24 @@ const mockWorkerEnv: Partial<Env> = {
   DB: {} as D1Database,
   CACHE: {} as KVNamespace,
   EDGECMS_API_KEY: 'test-mcp-key-secret',
+  MCP_STATIC_KEY_TENANT_ID: '*',
   BETTER_AUTH_SECRET: 'test-better-auth-secret-32-chars-long',
   JWT_HS256_SECRET: 'test-jwt-secret-for-mcp-controller-tests',
 }
 
 mock.module('cloudflare:workers', () => ({
   env: mockWorkerEnv,
+}))
+
+// R19 P1-01: privileged MCP claims fresh-verify against D1; the
+// fixture root user really is super-admin (MFA test below).
+mock.module('@/users/users.repository', () => ({
+  usersRepository: {
+    findRoleById: vi.fn(async (_db: unknown, id: string) =>
+      id === 'u-root' ? 'superadmin' : undefined
+    ),
+    findFirstUserId: vi.fn(async () => undefined),
+  },
 }))
 
 import { createAccessToken } from '@/auth/jwt'
